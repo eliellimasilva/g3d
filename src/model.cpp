@@ -963,6 +963,22 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                 slot.slot = parent;
                 slot.tex_coord = int_attr(doc, tag, "texCoord", -1);
                 slot.layer = attr(tag, "layer") ? int_attr(doc, tag, "layer", -1) : -1;
+                if (const auto* value = attr(tag, "channel")) {
+                    slot.has_channel = true;
+                    slot.channel = *value;
+                }
+                if (const auto* value = attr(tag, "channelG")) {
+                    slot.has_channel_g = true;
+                    slot.channel_g = *value;
+                }
+                if (const auto* value = attr(tag, "channelB")) {
+                    slot.has_channel_b = true;
+                    slot.channel_b = *value;
+                }
+                if (const auto* value = attr(tag, "channelA")) {
+                    slot.has_channel_a = true;
+                    slot.channel_a = *value;
+                }
                 slot.line = line;
                 doc.materials.back().slots.push_back(std::move(slot));
             }

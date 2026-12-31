@@ -4,7 +4,7 @@ This model is the specification driver for G3D v1.0: it deliberately exercises
 every block the format defines, so that each block has to have concrete syntax
 instead of prose. Read it together with [docs/FORMAT.md](../../docs/FORMAT.md)
 (structure and semantics) and [docs/BINARY.md](../../docs/BINARY.md) (pool and
-`.g3dp` envelope).
+`.g3da` envelope).
 
 ## What it covers
 
@@ -40,7 +40,7 @@ Present:
 
 - `character.g3d` — the document above.
 - `LICENSE` — the file `<metadata><license src="LICENSE"/>` points at, resolved
-  under the §5 path policy (a package-relative path; `../LICENSE` would escape it).
+  under the §5 path policy (an archive-relative path; `../LICENSE` would escape it).
 
 Referenced but **not** in the repository yet:
 
@@ -49,17 +49,18 @@ Referenced but **not** in the repository yet:
   normal, two emissive). The two emissive files are `kind="2dArray"` and must carry the
   same `layerCount` (§8.3 rules 5 and 6); the other six are `2d`.
 
-These are deliberately absent. Fabricating them would mean writing a packer and
-a KTX2 encoder, which is the next step of the project, not this one; a placeholder
-file would also pass the structural checks while teaching readers that the pool
-layout is arbitrary. The tables below are the real contract: they are computed by
-hand so the byte arithmetic can be reviewed now and checked mechanically once the
-packer exists.
+These are deliberately absent. The pool writer/packer now exists (`src/writer.cpp`)
+and the test suite proves that it reproduces this sample's buffer offsets, view
+offsets and 21 248-byte pool size, but `character.bin` is still not generated because
+the sample's per-vertex data values are not defined in the repository; a placeholder
+would teach readers that the layout is arbitrary. The KTX2 encoder is still absent.
+The tables below remain the byte contract, now checked mechanically by the packer
+tests.
 
-Because `load()` now validates a declared pool against its bytes, validating this
+Because `load()` validates a declared pool against its bytes, validating this
 sample reports that `character.bin` is missing; `parse()` still checks the XML and
 metadata structurally, and `tests/fixtures/valid_pool.g3d` is the compact positive
-pool fixture until the packer produces the canonical binary.
+pool fixture.
 
 ## Pool layout
 
@@ -208,11 +209,11 @@ It does **not** check, even with the pool present:
 
 The parser does check §3 extension prefixes and the §5 path policy on `src` strings, but
 it does not load or resolve external sections or preserve ignored extension content for
-round-trip. So a structural pass here is *not* conformance: it says the document is
-self-consistent, not that its bytes are. [docs/FORMAT.md](../../docs/FORMAT.md) §19 keeps the same
-lists as the normative statement of coverage, including the open item on the
-`channel*=` value grammar — §12 shows letters in one slot and semantic names in
-another, so no validator can check that attribute until the grammar is fixed.
+round-trip. The validator also enforces the closed channel-selection grammar of §12
+(`channel` letters on occlusion, `channelG/B/A` role mappings on metallicRoughness).
+So a structural pass here is *not* conformance: it says the document is self-consistent,
+not that its bytes are. [docs/FORMAT.md](../../docs/FORMAT.md) §19 keeps the same lists
+as the normative statement of coverage.
 
 ## Reproducing the checks
 

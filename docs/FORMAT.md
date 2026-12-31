@@ -1,7 +1,7 @@
 # G3D format specification
 
 **Version:** 1.0 · **Status:** draft · **Extension:** `.g3d` · **Encoding:** UTF-8 XML 1.0
-**Binary layout:** [BINARY.md](BINARY.md) (pool `.bin`, package `.g3dp`)
+**Binary layout:** [BINARY.md](BINARY.md) (pool `.bin`, archive `.g3da`)
 
 ## 1. Scope and conformance
 
@@ -20,7 +20,7 @@ Two roles are defined, because "valid" means different things to each:
 | role | must do |
 |---|---|
 | **conforming reader** | reject every error it can detect with bounded resources; never allocate from an unchecked count; never fetch a URL; never execute content |
-| **conforming writer** | produce documents that satisfy every rule, including the warnings; publish only via the pool and `.g3dp` (§10, BINARY.md §9) |
+| **conforming writer** | produce documents that satisfy every rule, including the warnings; publish only via the pool and `.g3da` (§10, BINARY.md §9) |
 
 The reference implementation in this repository — parser and validator together —
 implements neither role in full; §19 states
@@ -58,7 +58,7 @@ An empty document is still a document:
 
 Whitespace, comments and processing instructions do not affect semantics. DOCTYPE,
 external DTDs and external entities are prohibited: a model **must not** be able to
-make the reader open a network connection or read a file outside the package.
+make the reader open a network connection or read a file outside the archive.
 `CDATA` sections are allowed only where a numeric array could never appear, so they
 have no use in v1.0 and a writer **must not** emit them.
 
@@ -140,21 +140,21 @@ element is the section itself (`<mesh>…</mesh>` in `model.mesh.g3d`) and it in
 the main document's version. Recursion is unsupported: an auxiliary **must not**
 itself use `src`.
 
-The path policy is one rule stated once, with "the package" finally defined:
+The path policy is one rule stated once, with "the archive" finally defined:
 
-- relative to the main `.g3d`'s directory, or — inside a `.g3dp` — relative to the
+- relative to the main `.g3d`'s directory, or — inside a `.g3da` — relative to the
   envelope root;
 - no absolute paths, no URLs, no drive specifiers, no backslash separators;
-- no `..` component, and no resolution that escapes the package root after
+- no `..` component, and no resolution that escapes the archive root after
   normalisation;
 - asset `src`, `pool src` and `<license src>` use the same policy.
 
-`asset/@relativePath="true"` (default) means the path is package-relative; `false`
+`asset/@relativePath="true"` (default) means the path is archive-relative; `false`
 means an application-private absolute location the format makes no promise about, and
-such an asset **must not** appear in a published `.g3dp`.
+such an asset **must not** appear in a published `.g3da`.
 
-Within a `.g3dp`, entry names are exactly the strings the document uses, so an
-extracted tree and its package address identical files.
+Within a `.g3da`, entry names are exactly the strings the document uses, so an
+extracted tree and its archive address identical files.
 
 ## 6. Coordinates, transforms and units
 
@@ -188,7 +188,7 @@ light were behind it. Nothing in §6 couples them; nothing in §12 changes the o
 ## 7. Metadata
 
 `<metadata>` is descriptive and non-semantic: no other rule in this document reads it.
-It exists because a published package that cannot say who made it and under what terms
+It exists because a published archive that cannot say who made it and under what terms
 is a licensing problem waiting to happen.
 
 ```xml
@@ -209,7 +209,7 @@ is a licensing problem waiting to happen.
 | `<license src>` | path under the §5 policy, **or** inline SPDX-style text; `src` and text content are mutually exclusive |
 | `<description>` | free text |
 
-`<createdAt>` is the only timestamp in a published package. It is *content*, written
+`<createdAt>` is the only timestamp in a published archive. It is *content*, written
 by the exporter, and a deterministic packer **must not** let it drift with build time
 unless the model actually changed (BINARY.md §9.5).
 
@@ -234,7 +234,7 @@ in `<metadata>`. The attribute exists so that a later revision can add a second 
 a compiled shader, an audio clip — inside `<assets>` instead of inventing a parallel
 element for it. The shape such an addition **must** take is a reference, not content: an
 asset whose `src` names a file the reader hands to the engine. A `.g3d` carrying shader
-*source* turns every loader into a compiler and every package into a code-delivery
+*source* turns every loader into a compiler and every archive into a code-delivery
 channel, which contradicts what rules 2 and 3 of §8.3 exist to prevent and defeats the
 security imperatives of §18. Terrain splatmapping is the case most likely to need this,
 and §12 states what the format can already express without it.
@@ -285,7 +285,7 @@ Rules 2 and 3 exist because of the target. Basis Universal exists to be transcod
 load; ETC1S and Zstd supercompression exist to be inflated at load. Both turn "upload
 the texture" into "decode the texture first", which costs memory, start-up time and a
 transcoder dependency in a format whose whole claim is that the payload is already in
-the GPU's language. The cost is honest and stated in §17: a package that ships ASTC,
+the GPU's language. The cost is honest and stated in §17: an archive that ships ASTC,
 ETC2 and RGBA8 variants of every texture is larger than one Basis file. On a device
 that reports ASTC support — which is the Android target — larger-but-direct beats
 smaller-but-deferred.
@@ -329,13 +329,13 @@ named instead of guessed.
 Selection keys on **capabilities queried at runtime** — Vulkan
 `vkGetPhysicalDeviceFormatProperties` with `SAMPLED_IMAGE | OPTIMAL_TILING`, or GLES
 `GL_COMPRESSED_TEXTURE_FORMATS` — and not on an API level, a SoC whitelist, or a
-per-profile package. Rejected for cause:
+per-profile archive. Rejected for cause:
 
 | rejected | why |
 |---|---|
 | `apiLevel >= 26` gating | the CDD does not pin a codec to a stable API level; the same level ships devices with different support |
 | SoC/manufacturer whitelist | unbounded, and it ages out one GPU generation before the model does |
-| one `.g3dp` per profile | multiplies published packages, and a model update becomes N uploads |
+| one `.g3da` per profile | multiplies published archives, and a model update becomes N uploads |
 
 `when` is a **closed DSL**, not an expression language:
 
@@ -357,7 +357,7 @@ exists, the reader **must** raise an explicit runtime error — never pick a cod
 device cannot sample, because that failure surfaces as a black texture far from its
 cause.
 
-A build may still emit per-profile packages as a *strategy*; the format neither
+A build may still emit per-profile archives as a *strategy*; the format neither
 requires nor forbids it.
 
 ## 9. Skeletons and skinning
@@ -446,7 +446,7 @@ Rules:
   `float32` UVs where wrapped coordinates are wanted.
 
 A published geometry **must** use the pool. ASCII arrays are the authoring mode and stay
-valid for any document that is not published as a `.g3dp`; the primitives in
+valid for any document that is not published as a `.g3da`; the primitives in
 `samples/primitives/` are ASCII precisely to keep that mode honest. Inline base64 is
 prohibited. Byte-level addressing, component types, alignment, normalisation,
 quantization and overflow rules are in [BINARY.md](BINARY.md) §3–§7.
@@ -468,9 +468,11 @@ material; there is no implicit default.
 - `morph/@count` ≤ 8 targets, and the `<target>` elements are the targets, **in order**;
   `primitive/@morphWeights` is a space-separated weight per position.
 - Morph data is **delta** relative to the base stream: `p = base + Σ wᵢ · Δᵢ`.
-- Storage is dense: `targetPositions.count` **must** equal `morph/@count ×
-  positions.count`, with `targetNormals` matching `targetPositions` when present.
-  Sparse deltas are an authoring convenience only, and a packer **must** densify.
+- Storage is dense and target-major: `targetPositions` stores all `positions.count`
+  deltas of the first `<target>`, then the next target's deltas, and so on.
+  `targetPositions.count` **must** equal `morph/@count × positions.count`, with
+  `targetNormals` matching `targetPositions` when present. Sparse deltas are an
+  authoring convenience only, and a packer **must** densify.
 - Weights are clamped to [0, 1] for rendering; the initial weights on a primitive must
   already satisfy that. Negative weights (extrapolation) are an extension, not v1.0.
 - `morphWeights` is animatable (§14) via `channel/@target` pointing at a **primitive**.
@@ -519,12 +521,24 @@ selection `channel`, `channelG`, `channelB` (`channelA` also). The packing conve
 an existing toolchain interoperates without a converter, and `channel*=` exists for
 engines that want a different layout.
 
-**What `channel*=` accepts is not defined.** This draft shows letters (`channel="r"`) in
-the occlusion slot and semantic names (`channelG="roughness"`) in the metallic-roughness
-slot, and `samples/v1/character.g3d` uses both, so the reference validator checks neither
-(§19, open item 2). Picking one grammar — letters, names, or a documented union of the two
-— is a spec decision; guessing it in code would silently reject documents the format
-permits.
+### Channel selection grammar
+
+The channel attributes have a closed, context-specific grammar:
+
+- `channel` is valid only on a `<texture>` inside `<occlusion>`. Its value is one of the
+  physical channels `r | g | b | a` (lowercase) and selects the single channel sampled
+  for occlusion; omission means `r`. It is not valid on other slots.
+- `channelG`, `channelB` and `channelA` are valid only on a `<texture>` inside
+  `<metallicRoughness>`. Their values are semantic roles from the closed set
+  `roughness | metallic`. The attribute names the physical channel and its value names
+  the role that channel supplies. A role may be assigned to at most one physical channel
+  on one `<texture>`.
+- Omitted roles take defaults when their default channel is free: `roughness` uses G and
+  `metallic` uses B. If an explicit assignment occupies a default channel without
+  placing the displaced role elsewhere, the texture is invalid — for example
+  `channelG="metallic"` without another channel carrying `roughness`. A valid
+  `metallicRoughness` mapping assigns both `roughness` and `metallic` exactly once;
+  `channelA` may carry either role. Physical R is reserved for the occlusion selector.
 
 **Atlas arrays.** `layer` samples one slice of a `kind="2dArray"` image, so a family of
 related surfaces becomes one allocation, one sampler binding, one mip chain, and a
@@ -553,8 +567,8 @@ application's own file, which names a `@id` or `@name` and rebinds it. G3D's obl
 is to make the layer addressable, its bounds checkable, and `<material>@id`/`@name`
 stable enough for that rebinding to survive a re-export. This is also why `@when` in §8.4
 speaks only of device capability and never of content: capability selection and content
-selection are different axes, and giving them one syntax would make a per-device package
-look like a per-art-variant package.
+selection are different axes, and giving them one syntax would make a per-device archive
+look like a per-art-variant archive.
 
 Terrain splatmapping is the honest hard case. A control texture plus N detail layers is
 not an index but a *blend*, and the format has no words for the combining function. What
@@ -706,7 +720,7 @@ them. A conforming writer **must not** produce one.
 | `textureSet` members | 8 | beyond that, profiles are a build-time concern |
 | indices per primitive | 16 777 215 | same ceiling as vertices |
 | `levelCount` | 16, dimensions power-of-two when uncompressed | mips of a 2¹⁶ texel; mip completeness is §8.3 rule 4 |
-| entries per `.g3dp` | 65 536 | BINARY.md §9.7 |
+| entries per `.g3da` | 65 536 | BINARY.md §9.7 |
 | entry name length | 1 024 bytes | path budget |
 | single entry | 4 GiB − 1 | BINARY.md §9.7 |
 
@@ -736,13 +750,13 @@ Security requirements, stated as imperatives because a parser tends to forget th
   against the declared ceiling before the allocation, with checked arithmetic.
 - **Never** sum two offsets in an integer type whose width the file chose for you.
 - **Never** resolve a path containing `..`, an absolute path, a URL or a backslash, and
-  never re-resolve after normalisation has escaped the package root.
+  never re-resolve after normalisation has escaped the archive root.
 - **Never** fetch a network resource, execute a script, or load a library named by a
   model. DOCTYPE and external entities are prohibited for exactly this reason.
 - **Never** trust a container's self-reported dimensions over its own header (§8.2),
   and never trust an XML attribute over the bytes it describes.
 - Bound decompression: KTX2 in v1.0 carries no compressed payload (§8.3 rule 2), so
-  "inflate bomb" is not a KTX2 concern — but a `.g3dp` that later grows compression via
+  "inflate bomb" is not a KTX2 concern — but a `.g3da` that later grows compression via
   `flags` bit 0 inherits it, and the cap must be designed in then, not added after.
 
 ## 19. What the reference implementation checks today
@@ -833,13 +847,14 @@ of this:
   read from pool bytes;
 - **animation stream semantics**: `input`/`output` times, monotonicity and per-property
   component counts beyond the XML-level count equality;
-- **`.g3dp`**: nothing. There is no reader, no writer and no packer in this repository;
+- **`.g3da`**: nothing. There is no archive reader or archive writer in this repository;
+  the pool writer/packer emits the `.bin` pool only, not the `.g3da` envelope;
 - **§3 extension round-trip**: unknown extension elements and attributes with a valid
   optional prefix are ignored, not preserved for re-emit; required extensions are always
   rejected because none are implemented here;
 - **§5 external sections**: `@src` paths are policy-checked but not loaded or resolved,
   and the "inline or external, never both" rule and non-recursion are not yet enforced;
-  `relativePath="false"` assets are exempt from the package path policy by design;
+  `relativePath="false"` assets are exempt from the archive path policy by design;
 - **§7 metadata**: field cardinality, ISO-8601 `createdAt` shape and `license` `src`/text
   exclusivity are not checked;
 - **runtime selection**: whether a `when` condition is satisfiable on a real device, and
@@ -856,21 +871,15 @@ conformance.
 1. The KTX2 identifier, `supercompressionScheme` values and header field order are now
    fixed in §8.3. What remains unverified is the `typeSize` rule for block-compressed
    formats, which a validator reads from the KTX2 specification until it is confirmed.
-2. `channel`, `channelG`, `channelB`, `channelA` (§12) have no defined value grammar.
-   §12 shows letters (`channel="r"`) in one slot and semantic names
-   (`channelG="roughness"`) in another, and the canonical sample uses both. Until the
-   grammar is fixed — letters, names, or a documented union — a validator cannot check
-   the attribute at all, and the reference implementation deliberately does not guess.
-   A guess here silently changes which channel a material reads.
-3. The §17 limit numbers — proposed, awaiting confirmation. They are enforced as written,
+2. The §17 limit numbers — proposed, awaiting confirmation. They are enforced as written,
    so confirming them is a one-line change per ceiling and not a redesign.
-4. `scheme/model.g3d.sch` — empty. Either it becomes a structure-only Relax NG schema
+3. `scheme/model.g3d.sch` — empty. Either it becomes a structure-only Relax NG schema
    beside the semantic C++ validator, or it is removed and the repository admits there
    is no declarative schema for v1.0. Both are defensible; an empty file is not.
-5. Basis Universal and supercompression (§8.3) stay prohibited until a target device
+4. Basis Universal and supercompression (§8.3) stay prohibited until a target device
    population makes transcoding cheaper than variant shipping — that is a measurement,
    not a decision anyone in this repository has made.
-6. A shader **reference** (§8.1, §12) as `extensionsRequired` content: needed by terrain
+5. A shader **reference** (§8.1, §12) as `extensionsRequired` content: needed by terrain
    splatmapping, deferred by everything else. Before it can be drafted, two questions
    have answers the repository does not yet have — whether the reference names one
    program per API (GLES GLSL and Vulkan SPIR-V are not interchangeable on the Android
@@ -886,10 +895,11 @@ conformance.
 | `samples/primitives/*.g3d` | pure ASCII, self-contained | §2, §4, §6, §7-free, §10, §12, §16 — proof the authoring mode needs no binary file |
 
 `samples/v1/` references `character.bin` and `textures/*.ktx2`, which are **not** in
-this repository. They are absent rather than faked: producing them means writing the
-packer and a KTX2 encoder, which is the next deliverable, and a placeholder file would
-pass the structural checks while teaching readers that the pool layout is arbitrary.
-The byte arithmetic those files must satisfy is fully specified in
+this repository. The pool writer/packer now exists and its tests reproduce the canonical
+sample's complete offset table and 21 248-byte pool size, but `character.bin` still is
+not emitted: the sample's per-vertex data is not defined in the repository and a
+placeholder would teach readers that the layout is arbitrary. A KTX2 encoder remains
+absent as well. The byte arithmetic those files must satisfy is fully specified in
 `samples/v1/README.md` and [BINARY.md](BINARY.md).
 
 Samples are fixtures, not a guarantee that every rule above is already enforced.

@@ -1,10 +1,10 @@
 # G3D binary layout
 
-**Version:** 1.0 · **Status:** draft · **Extensions:** `.bin`, `.g3dp` · **Byte order:** little-endian
+**Version:** 1.0 · **Status:** draft · **Extensions:** `.bin`, `.g3da` · **Byte order:** little-endian
 
 This document defines the two binary artefacts of G3D v1.0: the geometry **pool**
 (`<stem>.bin`) referenced by `<pool src>` in [FORMAT.md](FORMAT.md), and the
-**package envelope** (`.g3dp`) that carries the document plus its assets as one file.
+**G3D Archive** (`.g3da`) that carries the document plus its assets as one file.
 The XML is the authority on what the bytes mean; this document defines where they are.
 
 ## 1. Normative language
@@ -30,7 +30,7 @@ a self-describing container:
 | address of a component | `buffer.byteOffset + view.byteOffset + stream.byteOffset + i*stride` | same, after parsing a manifest |
 | mmap cost | map the file, use offsets | one extra parse per file open |
 | drift risk | none | XML and manifest can disagree |
-| identify the file type | by convention/`.g3dp` entry kind | by magic |
+| identify the file type | by convention/`.g3da` entry kind | by magic |
 
 A duplicated offset table is the failure mode: two sources of truth, and every
 implementation that disagrees picks a different one. The last row is the only real
@@ -38,7 +38,7 @@ loss, and it is acceptable — a pool is never handed to a stranger; it is named
 `<pool src>` in a document the reader already parsed.
 
 Consequence for tooling: a pool **must not** be opened by path inference. The reader
-**must** resolve `pool/@src` against the document's directory (or, inside a `.g3dp`,
+**must** resolve `pool/@src` against the document's directory (or, inside a `.g3da`,
 against the entry table) and never guess.
 
 ## 3. Address computation
@@ -72,7 +72,7 @@ way a pool validator reads past the end of a mapping.
 | view start in the pool | multiple of 4 | all views |
 | view start in the pool | multiple of 16 | a view whose `@target` is `elementArrayBuffer` |
 | `buffer/@byteOffset` | multiple of 256 | a buffer holding texel or storage-image data |
-| `buffer/@byteOffset` inside a `.g3dp` | multiple of 4096 | the pool entry (page boundary, for copy-free `mmap`) |
+| `buffer/@byteOffset` inside a `.g3da` | multiple of 4096 | the pool entry (page boundary, for copy-free `mmap`) |
 | `byteStride`, when non-zero | multiple of 4 | interleaved views |
 
 "View start in the pool" is `buffer/@byteOffset + bufferView/@byteOffset`, not the
@@ -161,7 +161,7 @@ v1.0 has two legal ways to store a stream and they may be mixed inside one docum
 
 A stream is either an ASCII text node or a `view=` reference, never both, and never
 neither. ASCII mode is for hand-written and exported-but-unpacked documents; a
-published package **must** use the pool (see FORMAT.md §10). The primitives in
+published archive **must** use the pool (see FORMAT.md §10). The primitives in
 `samples/primitives/` are ASCII on purpose: they prove a model can be complete with no
 binary file at all.
 
@@ -185,23 +185,23 @@ the comparison. In the canonical sample the tightest stream of the interleaved v
 | document | `<stem>.g3d` | authoring |
 | pool | `<stem>.bin` | authoring, referenced by `pool/@src` |
 | external section | `<stem>.<section>.g3d` | a section split out via `@src` |
-| package | `<stem>.g3dp` | published, single file |
-| pool inside a package | `pool.bin` | always the canonical name |
+| archive | `<stem>.g3da` | published, single file |
+| pool inside an archive | `pool.bin` | always the canonical name |
 
-Within a `.g3dp` the pool entry is **`pool.bin`**, not `<stem>.bin`, so that a package
+Within a `.g3da` the pool entry is **`pool.bin`**, not `<stem>.bin`, so that an archive
 built from a differently-named source is byte-identical to one that is not. Entry
 names are the same relative paths the document uses in `@src`, with no rewriting, so
-an extracted tree and a package address the same files by the same strings.
+an extracted tree and an archive address the same files by the same strings.
 
-## 9. `.g3dp` envelope
+## 9. G3D Archive (`.g3da`)
 
-A `.g3dp` is **a tar of exactly the kind G3D needs**: fixed-layout index, entries
+A `.g3da` is **a tar of exactly the kind G3D needs**: fixed-layout index, entries
 stored uncompressed and aligned, no directory entries, no timestamps, no owner fields.
 The bytes on disk *are* the KTX2 image, the pool, the XML.
 
 ### 9.1 Why uncompressed
 
-The payload of a `.g3dp` is already compressed or already random: KTX2 blocks are
+The payload of a `.g3da` is already compressed or already random: KTX2 blocks are
 GPU-addressable bytes, a pool is quantized floats, and XML compresses well but has to
 be read whole anyway. Compressing them again buys nothing and costs the property that
 makes the envelope worth having: an entry can be `mmap`ed and read in place, with no
@@ -215,14 +215,14 @@ ones a renderer needs: chunks of 32 KiB–8 MiB with random padding between them
 (`pad_min 0..pad_max 4` even in the most benign layout 0), a codec drawn per file, an
 index that is zstd-compressed and XOR-masked, and an API that hands the caller the
 whole container as `&[u8]`. Random access to one 9 KiB vertex view through that design
-means "decompress and reassemble everything". `.g3dp` is thin and boring for exactly
+means "decompress and reassemble everything". `.g3da` is thin and boring for exactly
 the one job of being read by a GPU driver's loader.
 
 ### 9.2 Header — 64 bytes
 
 | offset | size | field | notes |
 |---|---|---|---|
-| 0 | 4 | magic | `G3DP` = `47 33 44 50` |
+| 0 | 4 | magic | `G3DA` = `47 33 44 41` |
 | 4 | 1 | formatVersion | `1` |
 | 5 | 1 | headerSize | `64`; a reader **must** skip `headerSize − 64` extra bytes rather than reject a later version |
 | 6 | 2 | flags | bit 0 compression — **reserved, must be 0**; bit 1 digest present; bits 2–15 reserved, must be 0 |
@@ -240,7 +240,7 @@ the one job of being read by a GPU driver's loader.
 
 `headerCRC32` is the last field precisely so that the CRC covers every field that
 tells the reader where to look. A reader **must** verify it before trusting
-`entryTableOffset`, and **must** treat a mismatch as "this is not a G3D package",
+`entryTableOffset`, and **must** treat a mismatch as "this is not a G3D archive",
 not as "let me try the table anyway".
 
 ### 9.3 Entry record — 48 bytes
@@ -251,7 +251,7 @@ not as "let me try the table anyway".
 | 4 | 2 | nameLength | ≤ 1024 |
 | 6 | 1 | kind | 0 xml, 1 ktx2, 2 bin, 3 other |
 | 7 | 1 | — | reserved, must be 0 |
-| 8 | 8 | fileOffset | absolute in the `.g3dp` |
+| 8 | 8 | fileOffset | absolute in the `.g3da` |
 | 16 | 8 | storedLength | bytes on disk |
 | 24 | 8 | originalLength | **must** equal `storedLength` (STORED) |
 | 32 | 4 | alignment | the alignment the entry was placed at |
@@ -286,7 +286,7 @@ A pack of a given document tree, given the same inputs, **must** be byte-identic
 any machine, any time. That requires all of:
 
 - no timestamps, no file mtimes anywhere in the envelope (the XML `<createdAt>` is
-  content, not packaging metadata, and is the only time stamp present);
+  content, not archiving metadata, and is the only time stamp present);
 - entries sorted by name;
 - zero-filled padding in the pool, between entries, and after the table;
 - `flags` and `contentDigestKind` chosen by the packer deterministically, not derived
@@ -297,7 +297,7 @@ any machine, any time. That requires all of:
 A checker or a cache can then key on the file hash instead of re-parsing, and a test
 can assert that two packs of the same sample are the same bytes.
 
-### 9.6 Reading a `.g3dp`
+### 9.6 Reading a `.g3da`
 
 Reference algorithm, with the failure mode of each step stated. Every offset
 arithmetic here is `u64` and **must** be checked.
@@ -305,7 +305,7 @@ arithmetic here is `u64` and **must** be checked.
 1. The file is at least 64 bytes. Read the header. Verify magic, `formatVersion`,
    `headerSize ≥ 64`, reserved fields zero, `flags` bit 0 clear, `headerCRC32`.
 2. `entryTableOffset + entryTableLength ≤ payloadEnd ≤ file size`, computed without
-   overflow. A `.g3dp` whose table claims to be past its own end is a hostile file,
+   overflow. A `.g3da` whose table claims to be past its own end is a hostile file,
    not a truncated one; the reader **must not** allocate from `entryTableLength` before
    this check passes.
 3. `entryCount * 48 ≤ entryTableLength`. Compute the name blob length as
@@ -316,7 +316,7 @@ arithmetic here is `u64` and **must** be checked.
    `fileOffset + storedLength ≤ payloadEnd`. `originalLength == storedLength`.
    `fileOffset % alignment == 0`.
 5. Entries **must** not overlap each other or the entry table. Sort by `fileOffset`
-   and check pairwise; a package that overlaps is corrupt, and reading it "anyway"
+   and check pairwise; an archive that overlaps is corrupt, and reading it "anyway"
    yields a model whose geometry silently aliases a texture.
 6. Verify each entry's `crc32` against its bytes. On mismatch, report the entry name —
    a single corrupt KTX2 should not be diagnosed as "the model failed to load".
@@ -325,18 +325,18 @@ arithmetic here is `u64` and **must** be checked.
 8. Verify the content digest when `contentDigestKind != 0`. This is **recommended**
    integrity, not authentication: a CRC-32 and a SHA-256 both defend against
    corruption, and neither defends against an adversary who can rewrite the digest.
-   Verifying that a package came from a trusted publisher is signature policy and
+   Verifying that an archive came from a trusted publisher is signature policy and
    belongs to the application, not to the format.
 
 ### 9.7 Limits
 
 | quantity | limit | rationale |
 |---|---|---|
-| entries per package | 65 536 | keeps a malformed `entryCount` from asking for 3 MiB of table |
+| entries per archive | 65 536 | keeps a malformed `entryCount` from asking for 3 MiB of table |
 | entry name length | 1 024 bytes | path budget |
 | single entry | 4 GiB − 1 | `storedLength` is 8 bytes; the cap is policy, and pools that big want splitting |
 | header + table | 8 MiB | derived from the entry cap |
-| nesting of `.g3dp` in `.g3dp` | none | FSX wrapping is external and is not visible to a G3D reader |
+| nesting of `.g3da` in `.g3da` | none | FSX wrapping is external and is not visible to a G3D reader |
 
 A reader **should** enforce these before allocation. A validator **must** report a
 violation as an error naming the quantity that broke.
@@ -346,9 +346,9 @@ violation as an error naming the quantity that broke.
 | layer | mechanism | catches |
 |---|---|---|
 | pool file | `pool/@byteLength` vs actual size, zero-padding check | truncation, garbage tail |
-| `.g3dp` header | `headerCRC32` | any edit of the fields that point at the table |
-| `.g3dp` entry | per-entry `crc32` | a corrupted texture or pool |
-| `.g3dp` content | optional SHA-256 | accidental modification of the whole package |
+| `.g3da` header | `headerCRC32` | any edit of the fields that point at the table |
+| `.g3da` entry | per-entry `crc32` | a corrupted texture or pool |
+| `.g3da` content | optional SHA-256 | accidental modification of the whole archive |
 | document | XML well-formedness + reference resolution | everything semantic |
 
 None of these is a signature. G3D v1.0 makes no authenticity claim and no tamper
@@ -364,6 +364,6 @@ be the kind of overclaim that gets a format trusted where it should not be.
 - Compression of the XML inside the envelope: reserved by `flags` bit 0 and fixed at
   zero for the whole of v1.0. A future version that wants it **must** define how pool
   offsets survive inflate, because that is the hard part, not the flag.
-- Any `.g3dp`-level encryption. Distribution DRM is FSX's role.
+- Any `.g3da`-level encryption. Distribution DRM is FSX's role.
 - Basis Universal and all KTX2 supercompression: prohibited by FORMAT.md §8.3, and no
   flag here reopens that.

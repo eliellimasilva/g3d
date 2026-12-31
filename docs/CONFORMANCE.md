@@ -19,8 +19,10 @@ not a conformance verdict (`FORMAT.md` §19).
 | n/a | runtime/applicability note; not verifiable offline |
 
 Components: **parser** (`src/model.cpp`), **validator** (`src/validate.cpp`),
-**pool reader** (`src/pool.cpp`, called by `load()`), **KTX2 reader** (not implemented),
-**package** (`.g3dp` reader/packer, not implemented), **runtime** (not implemented).
+**pool reader** (`src/pool.cpp`, called by `load()`), **pool writer/packer**
+(`src/writer.cpp`), **KTX2 reader/encoder** (not implemented), **archive** (`.g3da`
+reader/writer, not implemented), **converter** (not implemented; decisions in
+`docs/GLTF_TO_G3D.md`), **runtime** (not implemented).
 
 ## FORMAT.md rules
 
@@ -43,7 +45,7 @@ Components: **parser** (`src/model.cpp`), **validator** (`src/validate.cpp`),
 | §4 | `skeleton/@nodes` names joints, each joint matches a scene node | parser/validator | implemented | joint→node and node-only `@nodes` tests |
 | §5 | section is inline or `src`, never both; external section has no recursion | parser | pending | `@src` recorded only; no file loading |
 | §5 | relative path policy: no absolute, URL, drive, backslash, `..` or escape | parser | implemented | applied to asset/pool/license/section `src`; `relativePath=false` exempt; files not opened |
-| §5 | `asset/@relativePath=false` not allowed in `.g3dp` | package | pending | — |
+| §5 | `asset/@relativePath=false` not allowed in `.g3da` | archive | pending | — |
 | §6 | numeric spelling (dot decimal, no `+`/NaN/Inf), finite values | parser/validator | implemented | `number_text`, `+3`, comma, text arrays |
 | §6 | transforms: translation/rotation/scale arity, normalized quaternion, non-zero scale | validator | implemented | node transform tests |
 | §6 | image origin top-left +V down; exporter/runtime conversion, no double flip | runtime | pending | fixture pending (missing asymmetric-UV sample) |
@@ -69,7 +71,7 @@ Components: **parser** (`src/model.cpp`), **validator** (`src/validate.cpp`),
 | §11 | morph count ≤ 8, `<target>` count, dense `targetPositions`/`targetNormals` size | validator | implemented | morph tests |
 | §11 | primitive `morphWeights` count = morph count; weights in [0, 1] | validator | partial | count checked; values not range-checked |
 | §12 | material scalar domains, alphaMode/alphaCutoff, workflow `metallicRoughness` | validator | implemented | material tests |
-| §12 | texture slot `texCoord`, `layer` vs `kind`, `colorspace` vs `vkFormat`, ORM channels | validator | partial | `channel*` grammar undefined (§19 open item 2); node tested for `texCoord`/`colorspace`/`layer` |
+| §12 | texture slot `texCoord`, `layer` vs `kind`, `colorspace` vs `vkFormat`, ORM channels | validator | implemented | channel grammar enforced: `channel` letters on occlusion, `channelG/B/A` roughness/metallic roles on metallicRoughness, default/duplicate/occupied-channel rules; node tested for `texCoord`/`colorspace`/`layer` |
 | §12 | slot UV transform attribute domains | validator | pending | not validated |
 | §13 | camera/light type domains, required/exclusive fields, cone and range rules | validator | implemented | camera/light tests |
 | §14 | animation duration, sampler input/output counts, property/interpolation domains, unique (target, property) | validator | implemented | animation tests |
@@ -79,9 +81,10 @@ Components: **parser** (`src/model.cpp`), **validator** (`src/validate.cpp`),
 | §16 | exactly one scene root, containment nesting, ≤1 camera per node, node transform rules | validator | implemented | scene tests |
 | §17 | document 8 MiB and depth 64 ceilings | parser | implemented | `load()` checks size before reading; depth aborts before allocating deeper frames |
 | §17 | count ceilings: positions/indices, geometries, primitives, nodes, joints, textures, set members, morph targets, maxInfluences | validator | implemented | limit tests |
-| §17 | package ceiling constants | package | pending | no `.g3dp` code yet |
-| §18 | no network fetch, no script/library execution, no unchecked allocation | parser | partial | DOCTYPE/DTD blocked, unknown entities unresolved, size/depth checked; pool/KTX2/package readers pending |
+| §17 | archive ceiling constants | archive | pending | no `.g3da` code yet |
+| §18 | no network fetch, no script/library execution, no unchecked allocation | parser | partial | DOCTYPE/DTD blocked, unknown entities unresolved, size/depth checked; pool/KTX2/archive readers pending |
 | §19 | reference implementation coverage boundary kept explicit | docs | implemented | this matrix plus §19 |
+| — | converter mapping contract (outside FORMAT/BINARY rules) | docs | pending | `docs/GLTF_TO_G3D.md` decisions recorded; converter implementation absent |
 
 ## BINARY.md rules
 
@@ -89,17 +92,17 @@ Components: **parser** (`src/model.cpp`), **validator** (`src/validate.cpp`),
 |---|---|---|---|---|
 | §2 | little-endian; no pool header/magic/index; pool opened only via `pool/@src` | pool reader | implemented | exact-size, missing, truncated and oversized pool fixtures; path resolved from document directory |
 | §3 | absolute offset formula and overflow-checked 64-bit sums | validator/pool reader | implemented | static span/overflow arithmetic plus pool containment and overflow fixtures |
-| §4 | alignment: component boundary, view 4/16, buffer align power-of-two, stride multiple of 4 | validator/pool reader | implemented | static rules implemented; `.g3dp` 4096 alignment remains a package rule |
+| §4 | alignment: component boundary, view 4/16, buffer align power-of-two, stride multiple of 4 | validator/pool reader/writer | implemented | static rules implemented; packer promotes buffer align to >=16, aligns views 4/16, zero-fills gaps and reproduces the canonical layout; `.g3da` 4096 alignment remains an archive rule |
 | §4 | non-zero padding is an error; misaligned component inside stride is a warning | validator/pool reader | implemented | warning plus zero-padding scan for views, interleaved strides and gaps between views |
 | §5 | `componentType` domain per stream | validator | implemented | type-table tests |
 | §6 | normalized mapping, affine quantization, unsigned-only, `min`/`max` tolerance | validator/pool reader | implemented | box/type checks plus decoded quantized-range, unit-normal and tangent-`w` fixtures |
 | §7 | stream is ASCII xor view, never both/neither; containment formula | validator | implemented | mode and containment tests |
-| §7 | published package uses pool; ASCII arrays stay authoring-only | package | pending | — |
-| §8 | canonical file naming (`pool.bin` inside `.g3dp`) | package | pending | — |
-| §9 | `.g3dp` header (64 B), CRC32, entry records, sorting, alignment, zero padding, determinism | package | pending | no reader/writer/packer |
-| §9.6 | safe read order, path-traversal gate, non-overlap, per-entry CRC, content digest | package | pending | — |
-| §9.7 | package limits: 65536 entries, 1024-byte names, <4 GiB entries, 8 MiB header+table | package | pending | — |
-| §10 | pool length/padding and package integrity mechanisms | pool reader/package | partial | pool reader enforces exact length and zero padding; `.g3dp` package mechanisms pending |
+| §7 | published archive uses pool; ASCII arrays stay authoring-only | archive | pending | — |
+| §8 | canonical file naming (`pool.bin` inside `.g3da`) | archive | pending | — |
+| §9 | `.g3da` header (64 B), CRC32, entry records, sorting, alignment, zero padding, determinism | archive | pending | no reader/writer/packer |
+| §9.6 | safe read order, path-traversal gate, non-overlap, per-entry CRC, content digest | archive | pending | — |
+| §9.7 | archive limits: 65536 entries, 1024-byte names, <4 GiB entries, 8 MiB header+table | archive | pending | — |
+| §10 | pool length/padding and archive integrity mechanisms | pool reader/archive | partial | pool reader enforces exact length and zero padding; writer/packer emits deterministic zero-padded pools and XML-escaping output validated by `parse()`; `.g3da` archive mechanisms pending |
 
 ## Verification commands
 

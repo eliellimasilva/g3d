@@ -1,5 +1,7 @@
 #include "g3d/model.hpp"
+#include "g3d/writer.hpp"
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -292,6 +294,60 @@ int main() {
                 "texCoord may only address uv0 and uv1");
     require(warns(make_doc(R"(<assets><asset id="t" type="texture" src="a.png"/></assets>)")),
                 "a non-KTX2 asset and an orphan asset are warnings, not errors");
+
+    // ---- §12 channel selection grammar ------------------------------------------------
+    const auto occlusion = [&](const std::string& attrs) {
+        return material_doc("<pbr><occlusion strength=\"0.8\"><texture assetId=\"s\" texCoord=\"0\" " + attrs +
+                            "/></occlusion></pbr>", "", variant_set);
+    };
+    const auto metallic_roughness = [&](const std::string& attrs) {
+        return material_doc("<pbr><metallicRoughness><texture assetId=\"s\" texCoord=\"0\" " + attrs +
+                            "/></metallicRoughness></pbr>", "", variant_set);
+    };
+    require(accepts(occlusion(R"(channel="r")")), "occlusion may select the r channel");
+    require(accepts(occlusion(R"(channel="g")")), "occlusion may select the g channel");
+    require(accepts(occlusion(R"(channel="b")")), "occlusion may select the b channel");
+    require(accepts(occlusion(R"(channel="a")")), "occlusion may select the a channel");
+    require(accepts(occlusion("")), "occlusion defaults to r when channel is omitted");
+    require(rejects(occlusion(R"(channel="roughness")")), "occlusion channel takes a physical letter, not a role");
+    require(rejects(occlusion(R"(channel="R")")), "channel letters are lowercase");
+    require(rejects(occlusion(R"(channelG="roughness")")),
+                "semantic channel roles belong to metallicRoughness, not occlusion");
+    require(accepts(metallic_roughness("")), "metallicRoughness defaults to G=roughness and B=metallic");
+    require(accepts(metallic_roughness(R"(channelG="roughness" channelB="metallic")")),
+                "the default ORM channel mapping may be written explicitly");
+    require(accepts(metallic_roughness(R"(channelG="metallic" channelB="roughness")")),
+                "the metallicRoughness mapping may swap G and B");
+    require(accepts(metallic_roughness(R"(channelA="metallic")")),
+                "metallic may live in alpha while roughness keeps its default G channel");
+    require(accepts(metallic_roughness(R"(channelA="roughness")")),
+                "roughness may live in alpha while metallic keeps its default B channel");
+    require(rejects(metallic_roughness(R"(channel="r")")),
+                "channel is a scalar-slot selector, not a metallicRoughness role mapping");
+    require(rejects(metallic_roughness(R"(channelG="r")")), "channelG takes a semantic role, not a letter");
+    require(rejects(metallic_roughness(R"(channelG="occlusion")")),
+                "only roughness and metallic are metallicRoughness roles");
+    require(rejects(metallic_roughness(R"(channelG="roughness" channelB="roughness")")),
+                "a semantic role may not be assigned to two channels");
+    require(rejects(metallic_roughness(R"(channelG="metallic")")),
+                "leaving G occupied without a roughness channel is rejected");
+    require(rejects(metallic_roughness(R"(channelB="roughness")")),
+                "leaving B occupied without a metallic channel is rejected");
+    require(rejects(material_doc(R"(<pbr><baseColor><texture assetId="s" channel="r"/></baseColor></pbr>)", "", variant_set)),
+                "channel is only valid on occlusion textures");
+    require(rejects(material_doc(R"(<pbr><normal><texture assetId="s" channelG="roughness"/></normal></pbr>)", "", variant_set)),
+                "channelG/channelB/channelA are only valid on metallicRoughness textures");
+    {
+        const auto parsed = g3d::parse(metallic_roughness(R"(channelG="metallic" channelB="roughness")"));
+        require(parsed.valid() && parsed.materials.size() == 1 && parsed.materials[0].slots.size() == 1,
+                "channel selection parses into a material slot");
+        if (parsed.valid() && !parsed.materials.empty() && !parsed.materials[0].slots.empty()) {
+            const auto& slot = parsed.materials[0].slots[0];
+            require(slot.has_channel_g && slot.channel_g == "metallic" &&
+                    slot.has_channel_b && slot.channel_b == "roughness" && !slot.has_channel_a,
+                    "channel selection values are preserved on the texture slot");
+        }
+    }
 
     // ---- §10 streams ------------------------------------------------------------------
     require(rejects(R"(<g3d version="1.0"><mesh><geometry id="g"><positions count="3">0 0 0 1 0 0 0 1 0</positions></geometry><primitive id="p" geometry="g" material="m"/></mesh><materials><material id="m"/></materials><scene><node id="root"/></scene></g3d>)"),
@@ -746,6 +802,184 @@ int main() {
                                 <image assetId="t" vkFormat="VK_FORMAT_R8G8B8A8_SRGB" when="*"/>
                                 </textureSet><asset id="t" type="texture" src="a.ktx2"/></assets>)")),
                 "a textureSet holds at most eight variants");
+
+    // ---- writer and pool packer -------------------------------------------------------
+    {
+        g3d::XmlElement root("g3d");
+        root.attr("version", "1.0");
+        auto& metadata = root.child("metadata");
+        metadata.child("license").attr("src", "a&b<c>.txt").text("x & <y>");
+        const auto xml = g3d::serialize_xml(root);
+        require(xml.find("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") == 0, "writer emits the XML declaration");
+        require(xml.find("src=\"a&amp;b&lt;c&gt;.txt\"") != std::string::npos, "writer escapes attribute values");
+        require(xml.find(">x &amp; &lt;y&gt;</license>") != std::string::npos, "writer escapes text nodes");
+        require(g3d::serialize_xml(root) == xml, "writer serialization is deterministic");
+    }
+    {
+        std::vector<g3d::BufferSpec> specs(2);
+        specs[0].id = "buf_static";
+        specs[0].align = 4;
+        g3d::ViewSpec positions;
+        positions.id = "v_pos";
+        positions.bytes.assign(36, 0x11);
+        g3d::ViewSpec indices;
+        indices.id = "v_idx";
+        indices.target = "elementArrayBuffer";
+        indices.bytes.assign(6, 0x22);
+        specs[0].views = {positions, indices};
+        specs[1].id = "buf_morph";
+        specs[1].align = 256;
+        g3d::ViewSpec morph;
+        morph.id = "v_morph";
+        morph.bytes.assign(12, 0x33);
+        specs[1].views = {morph};
+
+        const auto packed = g3d::pack_pool(specs);
+        require(packed.valid(), "pack_pool accepts valid buffer and view specs");
+        require(packed.buffers.size() == 2 && packed.views.size() == 3, "pack_pool emits every declaration");
+        require(packed.bytes.size() == 268, "pack_pool aligns buffers and pads the pool");
+        if (packed.valid() && packed.buffers.size() == 2 && packed.views.size() == 3 && packed.bytes.size() == 268) {
+            require(packed.buffers[0].byte_offset == 0 && packed.buffers[0].byte_length == 54 &&
+                    packed.buffers[0].align == 16, "packer promotes buffer align to at least 16");
+            require(packed.buffers[1].byte_offset == 256 && packed.buffers[1].byte_length == 12 &&
+                    packed.buffers[1].align == 256, "packer puts the next buffer on its align boundary");
+            require(packed.views[0].byte_offset == 0 && packed.views[0].byte_length == 36 &&
+                    packed.views[1].byte_offset == 48 && packed.views[1].byte_length == 6 &&
+                    packed.views[2].byte_offset == 0 && packed.views[2].byte_length == 12,
+                    "packer aligns views to 4 bytes and elementArrayBuffer views to 16");
+            require(packed.bytes[0] == 0x11 && packed.bytes[35] == 0x11 && packed.bytes[48] == 0x22 &&
+                    packed.bytes[53] == 0x22 && packed.bytes[256] == 0x33 && packed.bytes[267] == 0x33,
+                    "packer copies view bytes to their declared offsets");
+            bool zero_padding = true;
+            for (std::size_t i = 36; i < 48; ++i) zero_padding = zero_padding && packed.bytes[i] == 0;
+            for (std::size_t i = 54; i < 256; ++i) zero_padding = zero_padding && packed.bytes[i] == 0;
+            require(zero_padding, "packer zero-fills every gap");
+        }
+    }
+    {
+        require(!g3d::pack_pool({}).valid(), "packer requires at least one buffer");
+        g3d::BufferSpec bad;
+        bad.id = "buf";
+        bad.align = 24;
+        require(!g3d::pack_pool({bad}).valid(), "packer rejects a non-power-of-two align");
+        g3d::ViewSpec view;
+        view.id = "view";
+        bad.align = 16;
+        bad.views = {view};
+        require(!g3d::pack_pool({bad}).valid(), "packer rejects an empty view");
+        view.bytes.assign(16, 0);
+        view.byte_stride = 6;
+        bad.views = {view};
+        require(!g3d::pack_pool({bad}).valid(), "packer rejects a non-multiple-of-4 stride");
+        view.byte_stride = 20;
+        require(!g3d::pack_pool({bad}).valid(), "packer rejects a stride longer than the view");
+        view.byte_stride = 0;
+        view.target = "uniformBuffer";
+        require(!g3d::pack_pool({bad}).valid(), "packer rejects an unsupported target");
+        view.target = "arrayBuffer";
+        g3d::ViewSpec duplicate = view;
+        bad.views = {view, duplicate};
+        require(!g3d::pack_pool({bad}).valid(), "packer rejects duplicate view ids");
+    }
+    {
+        auto view = [](const std::string& id, std::size_t size, const std::string& target = "arrayBuffer",
+                       long long stride = 0) {
+            g3d::ViewSpec spec;
+            spec.id = id;
+            spec.target = target;
+            spec.byte_stride = stride;
+            spec.bytes.assign(size, 0);
+            return spec;
+        };
+        std::vector<g3d::BufferSpec> specs(3);
+        specs[0].id = "buf_static";
+        specs[0].align = 256;
+        specs[0].views = {
+            view("v_body_verts", 9216, "arrayBuffer", 36),
+            view("v_face_pos", 1536),
+            view("v_face_nrm", 384),
+            view("v_face_uv0", 1024),
+            view("v_body_idx", 1200, "elementArrayBuffer"),
+            view("v_face_idx", 1800, "elementArrayBuffer"),
+        };
+        specs[1].id = "buf_morph";
+        specs[1].align = 16;
+        specs[1].views = {view("v_morph_pos", 4608), view("v_morph_nrm", 1152)};
+        specs[2].id = "buf_skin";
+        specs[2].align = 16;
+        specs[2].views = {view("v_ibm", 320)};
+        const auto canonical = g3d::pack_pool(specs);
+        require(canonical.valid() && canonical.bytes.size() == 21248,
+                "packer reproduces the canonical sample's 21 248-byte pool size");
+        if (canonical.valid() && canonical.buffers.size() == 3 && canonical.views.size() == 9) {
+            require(canonical.buffers[0].byte_offset == 0 && canonical.buffers[0].byte_length == 15160 &&
+                    canonical.buffers[1].byte_offset == 15168 && canonical.buffers[1].byte_length == 5760 &&
+                    canonical.buffers[2].byte_offset == 20928 && canonical.buffers[2].byte_length == 320,
+                    "packer matches the canonical sample's buffer table");
+            require(canonical.views[0].byte_offset == 0 && canonical.views[1].byte_offset == 9216 &&
+                    canonical.views[2].byte_offset == 10752 && canonical.views[3].byte_offset == 11136 &&
+                    canonical.views[4].byte_offset == 12160 && canonical.views[5].byte_offset == 13360 &&
+                    canonical.views[6].byte_offset == 0 && canonical.views[7].byte_offset == 4608 &&
+                    canonical.views[8].byte_offset == 0,
+                    "packer matches the canonical sample's view table");
+        }
+    }
+    {
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "g3d-writer-tests";
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+
+        g3d::BufferSpec buffer;
+        buffer.id = "buf";
+        g3d::ViewSpec positions;
+        positions.id = "v_pos";
+        positions.bytes.resize(36);
+        const float coords[9] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        std::memcpy(positions.bytes.data(), coords, sizeof(coords));
+        g3d::ViewSpec indices;
+        indices.id = "v_idx";
+        indices.target = "elementArrayBuffer";
+        indices.bytes = {0, 0, 1, 0, 2, 0};
+        buffer.views = {positions, indices};
+        const auto packed = g3d::pack_pool({buffer});
+        require(packed.valid(), "writer integration fixture packs");
+
+        g3d::XmlElement root("g3d");
+        root.attr("version", "1.0");
+        auto& mesh = root.child("mesh");
+        require(g3d::append_pool(mesh, packed, "m.bin"), "append_pool writes a valid pool and its declarations");
+        auto& geometry = mesh.child("geometry");
+        geometry.attr("id", "g");
+        auto& position_stream = geometry.child("positions");
+        position_stream.attr("count", 3).attr("view", "v_pos").attr("componentType", "float32");
+        auto& index_stream = geometry.child("indices");
+        index_stream.attr("count", 3).attr("view", "v_idx").attr("componentType", "uint16").attr("topology", "triangles");
+        auto& primitive = mesh.child("primitive");
+        primitive.attr("id", "p").attr("geometry", "g").attr("material", "m");
+        auto& materials = root.child("materials");
+        materials.child("material").attr("id", "m");
+        auto& scene = root.child("scene");
+        auto& node = scene.child("node");
+        node.attr("id", "root");
+        node.child("mesh").attr("ref", "p");
+
+        std::string error;
+        require(g3d::write_document(dir / "model.g3d", root, packed, "m.bin", &error),
+                "write_document writes a valid XML document and its pool");
+        const auto loaded = g3d::load(dir / "model.g3d");
+        require(loaded.valid(), "the written document round-trips through load()");
+        if (!loaded.valid())
+            for (const auto& d : loaded.diagnostics)
+                std::printf("    written model: %s\n", d.message.c_str());
+        require(std::filesystem::exists(dir / "m.bin") &&
+                std::filesystem::file_size(dir / "m.bin", ec) == packed.bytes.size(),
+                "write_document writes the pool at the declared relative path");
+        require(!g3d::write_document(dir / "mismatch.g3d", root, packed, "other.bin", &error) && !error.empty(),
+                "write_document rejects a pool src mismatch");
+        require(!std::filesystem::exists(dir / "mismatch.g3d"), "a rejected document is not written");
+        std::filesystem::remove_all(dir, ec);
+    }
 
     // ---- repository samples -----------------------------------------------------------
 #ifdef G3D_SAMPLES_DIR

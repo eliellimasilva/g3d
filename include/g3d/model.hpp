@@ -149,6 +149,14 @@ struct TextureSlot {
  std::string slot; // enclosing element: baseColor, normal, …
  long long tex_coord{-1};
  long long layer{-1};
+ bool has_channel{false};
+ std::string channel; // physical source channel for a scalar slot: r | g | b | a
+ bool has_channel_g{false};
+ bool has_channel_b{false};
+ bool has_channel_a{false};
+ std::string channel_g; // semantic role carried by the physical G channel: roughness | metallic
+ std::string channel_b;
+ std::string channel_a;
  std::size_t line{1};
 };
 

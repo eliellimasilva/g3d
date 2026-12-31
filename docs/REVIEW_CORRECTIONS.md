@@ -64,7 +64,7 @@ Implementar uma etapa de validação que abra o pool resolvendo `pool/@src` de f
 
 Todos os cálculos de offset e tamanho devem ser feitos com inteiros sem sinal de largura suficiente e com verificação de overflow **antes** da comparação ou da alocação. Não alocar memória com base em um `count` não validado.
 
-O caminho do pool deve respeitar a política de caminhos de `FORMAT.md`: não aceitar URLs, caminhos absolutos ou escape da raiz do pacote. Para `.g3dp`, a resolução deve ocorrer na tabela de entradas, não no filesystem.
+O caminho do pool deve respeitar a política de caminhos de `FORMAT.md`: não aceitar URLs, caminhos absolutos ou escape da raiz do `.g3da`. A resolução de caminhos dentro do arquivo deve ocorrer na tabela de entradas, não no filesystem.
 
 **Critério de conclusão:** fixtures com pool válido, arquivo ausente, arquivo truncado, stream no limite, índice inválido, offset que estoura, padding não zero e referência de buffer inexistente; todos com resultado esperado e diagnóstico útil.
 
@@ -109,7 +109,7 @@ A avaliação das condições deve consultar capacidades reais do dispositivo no
 
 ### 6.1 Limites numéricos
 
-Consolidar em uma tabela normativa os limites de tamanho, contagem, profundidade, buffers, geometrias, vértices, índices, joints, morph targets e entradas de pacote. Distinguir limites obrigatórios do formato de limites de implementação. Evitar limites divergentes entre parser, validador e leitor de `.g3dp`.
+Consolidar em uma tabela normativa os limites de tamanho, contagem, profundidade, buffers, geometrias, vértices, índices, joints, morph targets e entradas do `.g3da`. Distinguir limites obrigatórios do formato de limites de implementação. Evitar limites divergentes entre parser, validador e leitor de `.g3da`.
 
 ### 6.2 Canais de animação
 
@@ -177,6 +177,6 @@ A ação sugerida é apenas uma limpeza opcional: remover o arquivo obsoleto e q
 | 5 | Fechamento de `when`, limites e canais de animação | regras e amostras cobertas por testes |
 | 6 | Validação real de KTX2 e texture sets | fixtures KTX2 válidas e inválidas |
 | 7 | Testes de UV e documentação de exportação | ausência de inversão dupla e contagens corretas |
-| 8 | Leitor/empacotador `.g3dp` e testes de determinismo | round-trip e pacotes byte-idênticos |
+| 8 | Leitor/empacotador de `.g3da` e testes de determinismo | round-trip e arquivos `.g3da` byte-idênticos |
 
 Esta ordem prioriza a eliminação de ambiguidades e a confiabilidade do leitor antes de expandir ainda mais o formato. O status geral deve continuar sendo **draft** até que os requisitos normativos essenciais tenham implementação e testes correspondentes.

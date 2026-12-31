@@ -27,7 +27,7 @@ These self-contained XML samples target the proposed G3D v1.0 format (root eleme
 
 These samples are self-contained authoring documents: ASCII coordinate arrays, no
 `<pool>`, no sidecar `.bin` and no `.ktx2`. That is the authoring mode of v1.0 and it
-stays valid — a published package is what has to move to the binary pool and KTX2.
+stays valid — a published archive is what has to move to the binary pool and KTX2.
 
 The repository parser validates them (`g3d-tool validate`). It checks structure —
 root, version, section order, IDs and reference resolution — not semantics: it does

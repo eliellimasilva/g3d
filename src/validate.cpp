@@ -326,6 +326,68 @@ void validate_ids(Document& doc) {
     for (const auto& node : doc.nodes) check(node.id, node.line, "node");
 }
 
+void validate_channel_selection(Document& doc, const TextureSlot& slot) {
+    static const std::vector<std::string> physical = {"r", "g", "b", "a"};
+    static const std::vector<std::string> roles = {"roughness", "metallic"};
+    auto in = [](const std::string& value, const std::vector<std::string>& domain) {
+        return std::find(domain.begin(), domain.end(), value) != domain.end();
+    };
+
+    if (slot.has_channel) {
+        if (!in(slot.channel, physical))
+            report(doc, slot.line, "<texture> channel must be one of r, g, b, a: '" + slot.channel + "'");
+        if (slot.slot != "occlusion")
+            report(doc, slot.line, "<texture> channel is only valid on an <occlusion> slot; use channelG/channelB/channelA "
+                                   "under <metallicRoughness> (FORMAT.md §12)");
+    }
+
+    const bool has_role_attr = slot.has_channel_g || slot.has_channel_b || slot.has_channel_a;
+    if (has_role_attr && slot.slot != "metallicRoughness")
+        report(doc, slot.line, "<texture> channelG/channelB/channelA are only valid on a <metallicRoughness> slot "
+                               "(FORMAT.md §12)");
+
+    auto check_role = [&](bool present, const std::string& value, const char* attr) {
+        if (present && !in(value, roles))
+            report(doc, slot.line, std::string("<texture> ") + attr + " must be roughness or metallic: '" + value + "'");
+    };
+    check_role(slot.has_channel_g, slot.channel_g, "channelG");
+    check_role(slot.has_channel_b, slot.channel_b, "channelB");
+    check_role(slot.has_channel_a, slot.channel_a, "channelA");
+
+    if (slot.slot != "metallicRoughness") return;
+
+    std::set<std::string> used_roles;
+    std::set<char> used_channels;
+    bool roles_valid = true;
+    auto add = [&](bool present, char channel, const std::string& role) {
+        if (!present) return;
+        if (!in(role, roles)) { roles_valid = false; return; }
+        if (!used_roles.insert(role).second) {
+            report(doc, slot.line, std::string("<texture> assigns the role '") + role + "' to more than one channel");
+            roles_valid = false;
+            return;
+        }
+        used_channels.insert(channel);
+    };
+    add(slot.has_channel_g, 'G', slot.channel_g);
+    add(slot.has_channel_b, 'B', slot.channel_b);
+    add(slot.has_channel_a, 'A', slot.channel_a);
+    if (!roles_valid) return;
+
+    auto assign_default = [&](const std::string& role, char channel) {
+        if (used_roles.contains(role)) return;
+        if (!used_channels.insert(channel).second) {
+            report(doc, slot.line, "<texture> metallicRoughness leaves no channel for '" + role +
+                                   "': physical channel " + std::string(1, channel) +
+                                   " is already assigned to another role (FORMAT.md §12)");
+            return;
+        }
+        used_roles.insert(role);
+    };
+    assign_default("roughness", 'G');
+    assign_default("metallic", 'B');
+}
+
 void validate_textures(Document& doc) {
     static const std::vector<std::string> kinds = {"2d", "cube", "2dArray"};
     static const std::vector<std::string> colorspaces = {"srgb", "linear"};
@@ -339,7 +401,7 @@ void validate_textures(Document& doc) {
     for (const auto& asset : doc.assets) {
         require_domain(doc, asset.line, "asset", "kind", asset.kind, true, kinds);
         if (asset.file.size() < 5 || asset.file.substr(asset.file.size() - 5) != ".ktx2")
-            report(doc, asset.line, "asset '" + asset.id + "' is not a .ktx2 file; a published package "
+            report(doc, asset.line, "asset '" + asset.id + "' is not a .ktx2 file; a published archive "
                                     "must carry KTX2 (FORMAT.md §8.1)", Diagnostic::Severity::warning);
         if (!referenced.contains(asset.id))
             report(doc, asset.line, "asset '" + asset.id + "' is named by no textureSet and by no material slot",
@@ -393,6 +455,7 @@ void validate_textures(Document& doc) {
             if (value.key == "colorspace")
                 require_domain(doc, value.line, "material", "colorspace", value.text, true, colorspaces);
         for (const auto& slot : material.slots) {
+            validate_channel_selection(doc, slot);
             require_domain(doc, slot.line, "texture", "colorspace", slot.colorspace,
                            !slot.colorspace.empty(), colorspaces);
             // Only uv0 and uv1 exist (§10), so a slot may not address a third set.
