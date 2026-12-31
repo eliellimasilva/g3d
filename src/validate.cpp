@@ -653,6 +653,14 @@ void validate_geometry(Document& doc) {
 
 void validate_pool(Document& doc) {
     static const std::vector<std::string> targets = {"arrayBuffer", "elementArrayBuffer"};
+    if (doc.pool.present) {
+        if (doc.pool.src.empty()) report(doc, doc.pool.line, "<pool> requires src");
+        if (doc.pool.byte_length < 1)
+            report(doc, doc.pool.line, "<pool> requires a positive byteLength");
+        else if (doc.pool.byte_length > kSaneBytes)
+            report(doc, doc.pool.line, "<pool> byteLength " + std::to_string(doc.pool.byte_length) +
+                                       " exceeds the sane 64-bit bound (BINARY.md §3)");
+    }
     for (const auto& buffer : doc.buffers) {
         const std::string owner = "buffer id=\"" + buffer.id + "\"";
         if (buffer.byte_offset < 0) report(doc, buffer.line, "<" + owner + "> requires byteOffset");
@@ -663,6 +671,15 @@ void validate_pool(Document& doc) {
             report(doc, buffer.line, "<" + owner + "> byteOffset " + std::to_string(buffer.byte_offset) +
                                      " does not satisfy its own align=" + std::to_string(buffer.align) +
                                      " (BINARY.md §4)");
+        if (doc.pool.present && doc.pool.byte_length >= 1 && buffer.byte_offset >= 0 && buffer.byte_length >= 1) {
+            if (buffer.byte_offset > LLONG_MAX - buffer.byte_length)
+                report(doc, buffer.line, "<" + owner + "> offset arithmetic overflows a 64-bit length (BINARY.md §3)");
+            else if (buffer.byte_offset + buffer.byte_length > doc.pool.byte_length)
+                report(doc, buffer.line, "<" + owner + "> ends at pool byte " +
+                                         std::to_string(buffer.byte_offset + buffer.byte_length) +
+                                         ", beyond pool/@byteLength=" + std::to_string(doc.pool.byte_length) +
+                                         " (BINARY.md §3)");
+        }
     }
     for (const auto& view : doc.views) {
         const std::string owner = "bufferView id=\"" + view.id + "\"";
@@ -717,7 +734,7 @@ void validate_skeleton(Document& doc) {
 
         std::set<std::string> joint_ids;
         for (const auto& joint : skeleton.joints) {
-            if (!joint_ids.insert(joint.id).second) report(doc, joint.line, "duplicate joint id: " + joint.id);
+            joint_ids.insert(joint.id);
             if (joint.has_parent && !joint.parent.empty() &&
                 std::none_of(skeleton.joints.begin(), skeleton.joints.end(),
                              [&](const Joint& j) { return j.id == joint.parent; }))

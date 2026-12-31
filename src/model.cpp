@@ -35,6 +35,9 @@ struct Frame {
     std::size_t line{1};
     std::size_t node_index{SIZE_MAX}; // only set for a <node> frame
     long long text_numbers{0};        // values seen in this element's text, for streams
+    bool foreign{false};              // inside an allowed extension subtree
+    bool unknown{false};              // unknown element: skip its subtree
+    std::vector<std::string> namespaces; // xmlns prefixes declared on this element
 };
 
 struct Reference {
@@ -143,6 +146,157 @@ std::string str_attr(const Tag& tag, const char* name) {
     return value ? *value : std::string();
 }
 
+bool valid_prefix_name(std::string_view prefix) {
+    if (prefix.empty()) return false;
+    const auto head = static_cast<unsigned char>(prefix.front());
+    if (!std::isalpha(head) && prefix.front() != '_') return false;
+    for (std::size_t i = 1; i < prefix.size(); ++i) {
+        const auto c = static_cast<unsigned char>(prefix[i]);
+        if (!(std::isalnum(c) || prefix[i] == '_' || prefix[i] == '-' || prefix[i] == '.')) return false;
+    }
+    return true;
+}
+
+enum class NameKind { plain, prefixed, malformed };
+NameKind split_qname(std::string_view name, std::string_view& prefix) {
+    const auto colon = name.find(':');
+    if (colon == std::string_view::npos) return NameKind::plain;
+    if (colon == 0 || colon + 1 >= name.size() || name.find(':', colon + 1) != std::string_view::npos)
+        return NameKind::malformed;
+    prefix = name.substr(0, colon);
+    if (!valid_prefix_name(prefix)) return NameKind::malformed;
+    const auto local = name.substr(colon + 1);
+    const auto head = static_cast<unsigned char>(local.front());
+    if (!std::isalpha(head) && local.front() != '_') return NameKind::malformed;
+    for (std::size_t i = 1; i < local.size(); ++i) {
+        const auto c = static_cast<unsigned char>(local[i]);
+        if (!(std::isalnum(c) || local[i] == '_' || local[i] == '-' || local[i] == '.')) return NameKind::malformed;
+    }
+    return NameKind::prefixed;
+}
+
+bool is_section_name(const std::string& name) {
+    static const std::array<const char*, 10> sections = {"metadata", "assets", "skeletons", "mesh", "materials",
+                                                        "cameras", "lights", "animations", "collisions", "scene"};
+    return std::find(sections.begin(), sections.end(), name) != sections.end();
+}
+
+bool is_stream_element_name(const std::string& name) {
+    static const std::array<const char*, 14> names = {
+        "positions", "normals", "tangents", "uv0", "uv1", "colors0", "joints0", "weights0", "indices",
+        "targetPositions", "targetNormals", "input", "output", "inverseBindMatrices"};
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+bool normalize_allowed_attr(const std::string& name, const std::string& key) {
+    auto in = [&](std::initializer_list<const char*> list) {
+        return std::any_of(list.begin(), list.end(), [&](const char* item) { return key == item; });
+    };
+    if (is_stream_element_name(name)) {
+        if (in({"count", "view", "componentType", "normalized", "byteOffset"})) return true;
+        return name == "indices" && key == "topology";
+    }
+    if (name == "g3d") return in({"version", "extensionsUsed", "extensionsRequired"});
+    if (name == "metadata" || name == "assets" || name == "skeletons" || name == "mesh" || name == "materials" ||
+        name == "cameras" || name == "lights" || name == "animations" || name == "collisions" || name == "scene") {
+        if (name == "mesh" && key == "ref") return true;
+        return key == "src";
+    }
+    if (name == "title" || name == "author" || name == "copyright" || name == "description" ||
+        name == "createdAt")
+        return false;
+    if (name == "textureSet") return key == "id";
+    if (name == "morph") return key == "count";
+    if (name == "generator") return in({"name", "version"});
+    if (name == "license") return key == "src";
+    if (name == "image") return in({"assetId", "vkFormat", "when", "prefer", "default"});
+    if (name == "asset") return in({"id", "type", "src", "kind", "relativePath"});
+    if (name == "skeleton") return in({"id", "nodes"});
+    if (name == "joint") return in({"id", "parent"});
+    if (name == "skin") return in({"id", "skeleton", "maxInfluences"});
+    if (name == "bind") return in({"node", "mode"});
+    if (name == "pool") return in({"src", "byteLength"});
+    if (name == "buffer") return in({"id", "byteOffset", "byteLength", "align"});
+    if (name == "bufferView") return in({"id", "buffer", "byteOffset", "byteLength", "byteStride", "target"});
+    if (name == "geometry") return key == "id";
+    if (name == "quantization") return in({"offset", "scale", "min", "max"});
+    if (name == "target") return key == "id";
+    if (name == "primitive") return in({"id", "geometry", "material", "skin", "morphWeights"});
+    if (name == "material") return in({"id", "name", "alphaMode", "alphaCutoff", "premultiplied", "doubleSided"});
+    if (name == "pbr") return key == "workflow";
+    if (name == "baseColor") return in({"r", "g", "b", "a", "colorspace"});
+    if (name == "metallicRoughness") return false;
+    if (name == "metallic" || name == "roughness") return key == "value";
+    if (name == "occlusion") return key == "strength";
+    if (name == "normal") return key == "scale";
+    if (name == "emissive") return in({"r", "g", "b", "strength"});
+    if (name == "texture")
+        return in({"assetId", "texCoord", "layer", "colorspace", "channel", "channelG", "channelB", "channelA"});
+    if (name == "transform") return in({"scale", "offset", "rotation"});
+    if (name == "camera") return in({"id", "type", "ref"});
+    if (name == "light") return in({"id", "type", "ref"});
+    if (name == "yfov" || name == "aspectRatio" || name == "znear" || name == "zfar" || name == "xmag" ||
+        name == "ymag" || name == "intensity" || name == "range" || name == "innerConeAngle" ||
+        name == "outerConeAngle")
+        return key == "value";
+    if (name == "color") return in({"r", "g", "b"});
+    if (name == "animation") return in({"id", "duration"});
+    if (name == "sampler") return key == "id";
+    if (name == "channel") return in({"target", "property", "sampler", "interpolation"});
+    if (name == "body") return in({"id", "node", "type"});
+    if (name == "shape") return in({"type", "radius", "height", "extent", "geometry", "kind", "translation", "rotation", "scale"});
+    if (name == "node") return in({"id", "translation", "rotation", "scale"});
+    return false;
+}
+
+bool allowed_attribute(const std::string& parent, const std::string& name, const std::string& key,
+                       bool element_is_top_section) {
+    if (name == "mesh") return parent == "node" ? key == "ref" : key == "src";
+    if (name == "camera" || name == "light") return parent == "node" ? key == "ref" : (key == "id" || key == "type");
+    if (name == "metadata" || name == "scene") return false;
+    if (element_is_top_section &&
+        (name == "assets" || name == "skeletons" || name == "materials" || name == "cameras" || name == "lights" ||
+         name == "animations" || name == "collisions"))
+        return key == "src";
+    return normalize_allowed_attr(name, key);
+}
+
+bool allowed_child(const std::string& parent, const std::string& name) {
+    auto in = [&](std::initializer_list<const char*> list) {
+        return std::any_of(list.begin(), list.end(), [&](const char* item) { return name == item; });
+    };
+    if (parent == "g3d") return is_section_name(name);
+    if (parent == "metadata") return in({"title", "author", "copyright", "createdAt", "generator", "license", "description"});
+    if (parent == "assets") return in({"textureSet", "asset"});
+    if (parent == "textureSet") return name == "image";
+    if (parent == "skeletons") return in({"skeleton", "skin"});
+    if (parent == "skeleton") return in({"joint", "inverseBindMatrices"});
+    if (parent == "skin") return name == "bind";
+    if (parent == "mesh") return in({"pool", "bufferView", "geometry", "primitive"});
+    if (parent == "pool") return name == "buffer";
+    if (parent == "geometry")
+        return in({"positions", "normals", "tangents", "uv0", "uv1", "colors0", "joints0", "weights0", "indices", "morph"});
+    if (parent == "positions") return name == "quantization";
+    if (parent == "morph") return in({"target", "targetPositions", "targetNormals"});
+    if (parent == "materials") return name == "material";
+    if (parent == "material") return name == "pbr";
+    if (parent == "pbr") return in({"baseColor", "metallicRoughness", "metallic", "roughness", "occlusion", "normal", "emissive"});
+    if (parent == "baseColor" || parent == "metallicRoughness" || parent == "occlusion" ||
+        parent == "normal" || parent == "emissive")
+        return in({"texture", "transform"});
+    if (parent == "cameras") return name == "camera";
+    if (parent == "camera") return in({"yfov", "aspectRatio", "znear", "zfar", "xmag", "ymag"});
+    if (parent == "lights") return name == "light";
+    if (parent == "light") return in({"color", "intensity", "range", "innerConeAngle", "outerConeAngle"});
+    if (parent == "animations") return name == "animation";
+    if (parent == "animation") return in({"sampler", "channel"});
+    if (parent == "sampler") return in({"input", "output"});
+    if (parent == "collisions") return name == "body";
+    if (parent == "body") return name == "shape";
+    if (parent == "scene" || parent == "node") return in({"node", "mesh", "camera", "light"});
+    return false;
+}
+
 long long int_attr(Document& doc, const Tag& tag, const char* name, long long fallback) {
     const auto* value = attr(tag, name);
     if (!value) return fallback;
@@ -226,6 +380,24 @@ bool is_stream_element(const std::string& name) {
 
 } // namespace
 
+bool safe_relative_path(std::string_view path, std::string& reason) {
+    if (path.empty()) { reason = "empty path"; return false; }
+    if (path.find('\\') != std::string_view::npos) { reason = "backslash separator"; return false; }
+    if (path.front() == '/') { reason = "absolute path"; return false; }
+    const auto first_slash = path.find('/');
+    const auto first = path.substr(0, first_slash == std::string_view::npos ? path.size() : first_slash);
+    if (first.find(':') != std::string_view::npos) { reason = "URL or drive specifier"; return false; }
+    std::size_t start = 0;
+    while (start <= path.size()) {
+        const auto slash = path.find('/', start);
+        const auto part = path.substr(start, slash == std::string_view::npos ? path.size() - start : slash - start);
+        if (part == "..") { reason = "'..' path component"; return false; }
+        if (slash == std::string_view::npos) break;
+        start = slash + 1;
+    }
+    return true;
+}
+
 void report(Document& doc, std::size_t line, std::string message, Diagnostic::Severity severity) {
     doc.diagnostics.push_back({severity, line, std::move(message)});
 }
@@ -262,9 +434,10 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
 
     std::vector<Frame> stack;
     std::set<std::string> asset_ids, geometry_ids, primitive_ids, material_ids, node_ids, buffer_ids,
-        view_ids, skeleton_ids, skin_ids, camera_ids, light_ids, animation_ids, sampler_ids, body_ids;
+        view_ids, skeleton_ids, joint_ids, skin_ids, camera_ids, light_ids, animation_ids, sampler_ids, body_ids;
     std::vector<Reference> references;
     std::set<std::string> sections;
+    std::set<std::string> used_prefixes, required_prefixes;
     const std::vector<std::string> section_order = {"metadata","assets","skeletons","mesh","materials",
                                                     "cameras","lights","animations","collisions","scene"};
     static const std::array<const char*, 9> stream_names = {"positions","normals","tangents","uv0","uv1",
@@ -273,6 +446,7 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                                                           "roughness","occlusion","normal","emissive"};
     int last_section = -1;
     bool root_seen = false, root_closed = false, scene_seen = false, node_pushed = false;
+    bool depth_aborted = false;
     std::size_t line = 1, i = 0, scene_line = 1;
 
     auto parent_name = [&]() -> std::string { return stack.empty() ? std::string() : stack.back().name; };
@@ -283,6 +457,13 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
     };
     auto add_view_reference = [&](const Stream& stream) {
         if (!stream.view.empty()) references.push_back({stream.view, "bufferView", stream.line});
+    };
+    auto prefix_declared = [&](const std::string& prefix, const std::vector<std::string>& current) {
+        if (std::find(current.begin(), current.end(), prefix) != current.end()) return true;
+        for (const auto& frame : stack)
+            if (std::find(frame.namespaces.begin(), frame.namespaces.end(), prefix) != frame.namespaces.end())
+                return true;
+        return false;
     };
     /// The collected Stream a closing tag belongs to, found by name and opening line in
     /// whichever container is currently open. Text is counted while the element is on the
@@ -369,7 +550,7 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
             continue;
         }
         if (xml.substr(i, 2) == "<!") {
-            report(doc, line, "DOCTYPE and declarations are not supported by the initial parser");
+            report(doc, line, "DOCTYPE and declarations are prohibited (FORMAT.md §2)");
             const auto end = xml.find('>', i + 2);
             if (end == std::string_view::npos) break;
             i = end + 1;
@@ -408,10 +589,28 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                 if (v == tag.attrs.end() || v->second.empty()) report(doc, line, "<g3d> requires version=\"1.0\"");
                 else if (v->second != "1.0") report(doc, line, "unsupported G3D version: " + v->second);
                 else doc.version = v->second;
-                for (const auto* flag : {"extensionsUsed", "extensionsRequired"})
-                    if (const auto* value = attr(tag, flag); value && value->empty())
+                for (const auto* flag : {"extensionsUsed", "extensionsRequired"}) {
+                    const auto* value = attr(tag, flag);
+                    if (!value) continue;
+                    const auto entries = split_list(*value);
+                    if (entries.empty())
                         report(doc, line, std::string("'<g3d> attribute '") + flag +
-                                    "' is declared but lists no prefix");
+                                    "' is declared but lists no extension name");
+                    for (const auto& entry : entries) {
+                        if (!valid_prefix_name(entry))
+                            report(doc, line, std::string("'<g3d> attribute '") + flag +
+                                        "' contains an invalid extension name: " + entry);
+                        if (std::string_view(flag) == "extensionsUsed") used_prefixes.insert(entry);
+                        else required_prefixes.insert(entry);
+                    }
+                }
+                for (const auto& name : required_prefixes) {
+                    if (!used_prefixes.contains(name))
+                        report(doc, line, "extensionsRequired names '" + name +
+                                    "', which is not present in extensionsUsed (FORMAT.md §3)");
+                    report(doc, line, "required extension '" + name +
+                                "' is not implemented by this reader (FORMAT.md §3)");
+                }
             } else if (root_closed || stack.empty()) {
                 report(doc, line, "multiple root elements");
             }
@@ -428,7 +627,86 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                 }
             }
 
+            bool this_foreign = false;
+            bool this_unknown = false;
+            std::vector<std::string> declared_prefixes;
+            for (const auto& [key, value] : tag.attrs) {
+                if (key.rfind("xmlns:", 0) != 0) continue;
+                const auto prefix = key.substr(6);
+                if (!valid_prefix_name(prefix))
+                    report(doc, line, "invalid namespace prefix in attribute '" + key + "'");
+                else if (value.empty())
+                    report(doc, line, "namespace declaration '" + key + "' has an empty URI");
+                else
+                    declared_prefixes.push_back(prefix);
+            }
+            if (attr(tag, "xmlns"))
+                report(doc, line, "default namespaces (xmlns) are not part of G3D v1.0; use xmlns:prefix (FORMAT.md §3)");
+
+            const bool parent_foreign = !stack.empty() && stack.back().foreign;
+            const bool parent_unknown = !stack.empty() && stack.back().unknown;
+            if (is_root && tag.name != "g3d") {
+                this_unknown = true;
+            } else if (!is_root && parent_foreign) {
+                this_foreign = true;
+            } else if (!is_root && parent_unknown) {
+                this_unknown = true;
+            } else if (!is_root && tag.name.find(':') != std::string::npos) {
+                std::string_view prefix;
+                if (split_qname(tag.name, prefix) == NameKind::malformed) {
+                    report(doc, line, "malformed prefixed element name: " + tag.name);
+                    this_unknown = true;
+                } else {
+                    const std::string p(prefix);
+                    if (!prefix_declared(p, declared_prefixes)) {
+                        report(doc, line, "element <" + tag.name + "> uses undeclared namespace prefix '" + p +
+                                    "' (FORMAT.md §3)");
+                        this_unknown = true;
+                    } else if (!used_prefixes.contains(p)) {
+                        report(doc, line, "element <" + tag.name + "> uses prefix '" + p +
+                                    "', which is not listed in extensionsUsed (FORMAT.md §3)");
+                        this_unknown = true;
+                    } else {
+                        this_foreign = true;
+                    }
+                }
+            } else if (!is_root) {
+                const bool top_section = stack.size() == 1;
+                if (!top_section && !allowed_child(parent, tag.name)) {
+                    report(doc, line, "element <" + tag.name + "> is not allowed inside <" + parent +
+                                "> (FORMAT.md §2-§16)");
+                    this_unknown = true;
+                } else if (top_section && !is_section_name(tag.name)) {
+                    this_unknown = true; // already reported as an unknown top-level section
+                }
+            }
+
+            if (!this_foreign && !this_unknown) {
+                for (const auto& [key, value] : tag.attrs) {
+                    (void)value;
+                    if (key.rfind("xmlns:", 0) == 0 || key == "xmlns") continue;
+                    if (key.find(':') != std::string::npos) {
+                        std::string_view prefix;
+                        if (split_qname(key, prefix) == NameKind::malformed) {
+                            report(doc, line, "malformed prefixed attribute name: " + key);
+                            continue;
+                        }
+                        const std::string p(prefix);
+                        if (!prefix_declared(p, declared_prefixes))
+                            report(doc, line, "attribute '" + key + "' uses undeclared namespace prefix '" + p +
+                                        "' (FORMAT.md §3)");
+                        else if (!used_prefixes.contains(p))
+                            report(doc, line, "attribute '" + key + "' uses prefix '" + p +
+                                        "', which is not listed in extensionsUsed (FORMAT.md §3)");
+                    } else if (!allowed_attribute(parent, tag.name, key, stack.size() == 1)) {
+                        report(doc, line, "<" + tag.name + "> has unknown attribute '" + key +
+                                    "' (FORMAT.md §3)");
+                    }
+                }
+            }
+
             // ---- collection ------------------------------------------------------
+            if (!this_foreign && !this_unknown) {
             if (tag.name == "asset") {
                 const auto id = tag.attrs.find("id");
                 const auto type = tag.attrs.find("type");
@@ -447,9 +725,14 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                 if (type != tag.attrs.end()) asset.type = type->second;
                 if (src != tag.attrs.end()) asset.file = src->second;
                 if (const auto* kind = attr(tag, "kind")) asset.kind = *kind;
-                if (const auto* rp = attr(tag, "relativePath"))
-                    asset.relative_path = *rp != "false" && *rp != "0";
+                asset.relative_path = bool_attr(doc, tag, "relativePath", true);
                 asset.line = line;
+                if (asset.relative_path && !asset.file.empty()) {
+                    std::string reason;
+                    if (!safe_relative_path(asset.file, reason))
+                        report(doc, line, "asset '" + asset.id + "' src '" + asset.file +
+                                    "' violates the path policy: " + reason + " (FORMAT.md §5)");
+                }
                 doc.assets.push_back(std::move(asset));
             }
 
@@ -481,8 +764,23 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
             const auto section_src = std::array<const char*, 10>{"mesh","animations","collisions","materials",
                                                                 "assets","skeletons","cameras","lights","pool","license"};
             if (std::find(section_src.begin(), section_src.end(), std::string(tag.name)) != section_src.end())
-                if (const auto* src = attr(tag, "src")) doc.external_files.push_back(*src);
+                if (const auto* src = attr(tag, "src")) {
+                    doc.external_files.push_back(*src);
+                    std::string reason;
+                    if (!safe_relative_path(*src, reason))
+                        report(doc, line, "<" + tag.name + "> src '" + *src +
+                                    "' violates the path policy: " + reason + " (FORMAT.md §5)");
+                }
 
+            if (tag.name == "pool" && parent == "mesh") {
+                if (doc.pool.present) report(doc, line, "<mesh> already declares a <pool>");
+                else {
+                    doc.pool.present = true;
+                    doc.pool.src = str_attr(tag, "src");
+                    doc.pool.byte_length = int_attr(doc, tag, "byteLength", -1);
+                    doc.pool.line = line;
+                }
+            }
             if (tag.name == "buffer" && parent == "pool") {
                 Buffer buffer;
                 buffer.id = str_attr(tag, "id");
@@ -592,7 +890,7 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                 if (skeleton.id.empty()) report(doc, line, "<skeleton> requires id");
                 else if (!skeleton_ids.insert(skeleton.id).second) report(doc, line, "duplicate skeleton id: " + skeleton.id);
                 for (auto& joint : split_list(str_attr(tag, "nodes"))) {
-                    references.push_back({joint, "node", line});
+                    references.push_back({joint, "joint", line});
                     skeleton.nodes.push_back(std::move(joint));
                 }
                 doc.skeletons.push_back(std::move(skeleton));
@@ -603,6 +901,11 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
                 joint.line = line;
                 if (const auto* value = attr(tag, "parent")) { joint.parent = *value; joint.has_parent = true; }
                 if (joint.id.empty()) report(doc, line, "<joint> requires id");
+                else {
+                    if (!joint_ids.insert(joint.id).second)
+                        report(doc, line, "duplicate joint id: " + joint.id);
+                    references.push_back({joint.id, "node", line});
+                }
                 doc.skeletons.back().joints.push_back(std::move(joint));
             }
             if (tag.name == "inverseBindMatrices" && parent == "skeleton" && !doc.skeletons.empty()) {
@@ -795,10 +1098,20 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
             if (tag.name == "channel")
                 if (const auto* value = attr(tag, "target")) references.push_back({*value, "target", line});
             if (const auto* value = attr(tag, "assetId")) references.push_back({*value, "asset", line});
+            } // !this_foreign && !this_unknown
 
             Frame frame{tag.name, line, SIZE_MAX};
+            frame.foreign = this_foreign;
+            frame.unknown = this_unknown;
+            frame.namespaces = std::move(declared_prefixes);
             if (tag.name == "node" && node_pushed) frame.node_index = doc.nodes.size() - 1;
             if (!tag.self_closing) {
+                if (stack.size() >= kMaxDepth) {
+                    report(doc, line, "XML nesting depth exceeds the limit of " +
+                                std::to_string(kMaxDepth) + " (FORMAT.md §17)");
+                    depth_aborted = true;
+                    break;
+                }
                 stack.push_back(std::move(frame));
                 doc.max_depth = std::max(doc.max_depth, stack.size());
             } else if (stack.empty() && root_seen) root_closed = true;
@@ -808,7 +1121,8 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
     }
 
     if (!root_seen) report(doc, 1, "document has no root element");
-    if (!stack.empty()) report(doc, stack.back().line, "unclosed tag: " + stack.back().name);
+    if (!stack.empty() && !depth_aborted)
+        report(doc, stack.back().line, "unclosed tag: " + stack.back().name);
     if (!scene_seen) report(doc, 1, "required <scene> section is missing");
     else if (doc.nodes.empty()) report(doc, scene_line, "<scene> must contain at least one <node>");
     if (doc.max_depth > kMaxDepth)
@@ -822,6 +1136,7 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
         else if (reference.kind == "material") found = material_ids.contains(id);
         else if (reference.kind == "primitive") found = primitive_ids.contains(id);
         else if (reference.kind == "node") found = node_ids.contains(id);
+        else if (reference.kind == "joint") found = joint_ids.contains(id);
         else if (reference.kind == "buffer") found = buffer_ids.contains(id);
         else if (reference.kind == "bufferView") found = view_ids.contains(id);
         else if (reference.kind == "skeleton") found = skeleton_ids.contains(id);
@@ -838,6 +1153,14 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
 }
 
 Document load(const std::filesystem::path& path) {
+    std::error_code size_error;
+    const auto file_size = std::filesystem::file_size(path, size_error);
+    if (!size_error && file_size > kMaxDocumentBytes) {
+        Document doc;
+        doc.source_path = path;
+        report(doc, 1, "document exceeds the 8 MiB limit (FORMAT.md §17)");
+        return doc;
+    }
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         Document doc;
@@ -847,7 +1170,9 @@ Document load(const std::filesystem::path& path) {
     }
     std::ostringstream content;
     content << file.rdbuf();
-    return parse(content.str(), path);
+    auto doc = parse(content.str(), path);
+    if (doc.valid() && doc.pool.present) validate_pool_bytes(doc);
+    return doc;
 }
 
 } // namespace g3d

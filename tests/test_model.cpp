@@ -1,7 +1,11 @@
 #include "g3d/model.hpp"
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <vector>
 
 namespace {
 int failures = 0;
@@ -82,6 +86,79 @@ const char* skin_streams =
     R"(<joints0 count="3">0 0 0 0 0 0 0 0 0 0 0 0</joints0><weights0 count="3">1 1 1 1 1 1 1 1 1 1 1 1</weights0>)";
 
 const std::string good = make_doc();
+
+// ---- pool byte fixtures -------------------------------------------------------------
+const std::filesystem::path& pool_fixture_dir() {
+    static const auto dir = [] {
+        const auto path = std::filesystem::temp_directory_path() / "g3d-pool-test-fixtures";
+        std::filesystem::create_directories(path);
+        return path;
+    }();
+    return dir;
+}
+
+std::string write_pool_bytes(const std::string& name, const std::vector<uint8_t>& bytes) {
+    const auto path = pool_fixture_dir() / (name + ".bin");
+    std::ofstream out(path, std::ios::binary);
+    if (!bytes.empty()) out.write(reinterpret_cast<const char*>(bytes.data()),
+                                  static_cast<std::streamsize>(bytes.size()));
+    return path.string();
+}
+
+std::string write_pool_doc(const std::string& name, const std::string& xml) {
+    const auto path = pool_fixture_dir() / (name + ".g3d");
+    std::ofstream out(path, std::ios::binary);
+    out << xml;
+    return path.string();
+}
+
+std::string pool_case(const std::string& name, const std::string& xml,
+                      const std::vector<uint8_t>& bytes) {
+    write_pool_bytes(name, bytes);
+    return write_pool_doc(name, xml);
+}
+
+bool load_rejects(const std::string& path, const std::string& needle) {
+    const auto doc = g3d::load(path);
+    if (doc.valid()) {
+        std::printf("    unexpectedly accepted %s\n", path.c_str());
+        return false;
+    }
+    for (const auto& d : doc.diagnostics)
+        if (d.message.find(needle) != std::string::npos) return true;
+    std::printf("    diagnostics did not contain '%s' for %s:\n", needle.c_str(), path.c_str());
+    for (const auto& d : doc.diagnostics)
+        std::printf("      %zu: %s\n", d.line, d.message.c_str());
+    return false;
+}
+
+std::string pool_doc(const std::string& src, long long byte_length, const std::string& buffers,
+                     const std::string& views, const std::string& mesh,
+                     const std::string& head = "", const std::string& sections = "",
+                     const std::string& scene = R"(<node id="root"><mesh ref="p"/></node>)") {
+    return "<g3d version=\"1.0\">" + head +
+           "<mesh><pool src=\"" + src + "\" byteLength=\"" + std::to_string(byte_length) + "\">" +
+           buffers + "</pool>" + views + mesh +
+           "</mesh><materials><material id=\"m\"/></materials>" + sections +
+           "<scene>" + scene + "</scene></g3d>";
+}
+
+const char* small_buffer = R"(<buffer id="b" byteOffset="0" byteLength="80" align="16"/>)";
+const char* small_views =
+    R"(<bufferView id="v" buffer="b" byteOffset="0" byteLength="36"/>
+       <bufferView id="vi" buffer="b" byteOffset="64" byteLength="6" target="elementArrayBuffer"/>)";
+const char* small_geometry =
+    R"(<geometry id="g"><positions count="3" view="v" componentType="float32"/><indices count="3" view="vi" componentType="uint16" topology="triangles"/></geometry><primitive id="p" geometry="g" material="m"/>)";
+
+std::vector<uint8_t> small_pool_bytes() {
+    std::vector<uint8_t> bytes(80, 0);
+    bytes[66] = 1; // indices: 0 1 2 at pool byte 64
+    bytes[68] = 2;
+    return bytes;
+}
+
+const char* skin_head =
+    R"(<skeletons><skeleton id="rig" nodes="a b"><joint id="a" parent=""/><joint id="b" parent="a"/></skeleton><skin id="sk" skeleton="rig" maxInfluences="4"><bind node="a" mode="linear"/></skin></skeletons>)";
 } // namespace
 
 int main() {
@@ -117,6 +194,67 @@ int main() {
     require(rejects(make_doc("", "", "", R"(<node id="root" scale="1 0 1"/>)")), "scale components must be non-zero");
     require(accepts(make_doc("", "", "", R"(<node id="root" rotation="0 0.70710678 0 0.70710678" scale="1 -1 1" translation="0 0 0"/>)")),
                 "a mirrored scale and a unit quaternion are valid");
+
+    // ---- §3 extensions, §5 paths and strict XML structure ------------------------------
+    require(rejects(R"(<g3d version="1.0" bogus="1"><scene><node id="root"/></scene></g3d>)"),
+                "an unknown root attribute is an error");
+    require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3" colour="1">0 0 0 1 0 0 0 1 0</positions><indices count="3">0 1 2</indices></geometry>
+                                  <primitive id="p2" geometry="g2" material="m"/>)")),
+                "an unknown attribute on a nested element is an error");
+    require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3" componenttype="float32">0 0 0 1 0 0 0 1 0</positions><indices count="3">0 1 2</indices></geometry>
+                                  <primitive id="p2" geometry="g2" material="m"/>)")),
+                "a misspelled componentType is caught as an unknown attribute");
+    require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3">0 0 0 1 0 0 0 1 0</positions><indices count="3">0 1 2</indices><bogus/></geometry>
+                                  <primitive id="p2" geometry="g2" material="m"/>)")),
+                "an unknown nested element is an error");
+    require(rejects(material_doc(R"(<metallic value="0"/>)")), "an element in the wrong parent is an error");
+    require(rejects(R"(<g3d version="1.0" version="1.0"><scene><node id="root"/></scene></g3d>)"),
+                "a duplicate attribute is malformed XML");
+    require(rejects(R"(<g3d version="1.0"><scene><node id="root"></scene></g3d>)"),
+                "mismatched closing tags are malformed XML");
+    require(rejects(R"(<!DOCTYPE g3d [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><g3d version="1.0"><scene><node id="root"/></scene></g3d>)"),
+                "DOCTYPE and external entities are prohibited");
+    require(rejects(R"(<g3d version="1.0"><metadata><title>&xxe;</title></metadata><scene><node id="root"/></scene></g3d>)"),
+                "an unknown entity is rejected without resolution");
+    require(accepts(R"(<g3d version="1.0" xmlns:g3dx="https://example.org/g3d/ext" extensionsUsed="g3dx"><scene><node id="root"><g3dx:rig><g3dx:j/></g3dx:rig></node></scene></g3d>)"),
+                "an optional extension in extensionsUsed is ignored with its subtree");
+    require(accepts(R"(<g3d version="1.0" xmlns:g3dx="urn:x" extensionsUsed="g3dx"><scene><node id="root" g3dx:tag="1"/></scene></g3d>)"),
+                "an optional extension attribute is ignored");
+    require(rejects(R"(<g3d version="1.0" extensionsUsed="g3dx"><scene><node id="root"><g3dx:extra/></node></scene></g3d>)"),
+                "an extension prefix needs an xmlns declaration");
+    require(rejects(R"(<g3d version="1.0" xmlns:g3dx="urn:x"><scene><node id="root"><g3dx:extra/></node></scene></g3d>)"),
+                "an extension prefix must be listed in extensionsUsed");
+    require(rejects(R"(<g3d version="1.0" extensionsUsed="g3dx"><scene><node id="root" g3dx:tag="1"/></scene></g3d>)"),
+                "an extension attribute prefix must be declared with xmlns");
+    require(rejects(R"(<g3d version="1.0" xmlns:g3dx="urn:x" extensionsUsed="g3dx" extensionsRequired="g3dx"><scene><node id="root"/></scene></g3d>)"),
+                "an unimplemented required extension is rejected");
+    require(rejects(R"(<g3d version="1.0" xmlns:g3dx="urn:x" extensionsUsed="g3dy" extensionsRequired="g3dx"><scene><node id="root"/></scene></g3d>)"),
+                "every extensionsRequired entry must also be in extensionsUsed");
+    require(rejects(R"(<g3d version="1.0" xmlns="urn:x"><scene><node id="root"/></scene></g3d>)"),
+                "a default namespace is not part of v1.0");
+    require(rejects(make_doc(R"(<assets><asset id="t" type="texture" src="../secret.ktx2"/></assets>)")),
+                "asset src may not contain a '..' component");
+    require(rejects(make_doc(R"(<assets><asset id="t" type="texture" src="/etc/passwd.ktx2"/></assets>)")),
+                "asset src may not be absolute");
+    require(rejects(make_doc(R"(<assets><asset id="t" type="texture" src="https://example.org/a.ktx2"/></assets>)")),
+                "asset src may not be a URL");
+    require(rejects(make_doc(R"(<assets><asset id="t" type="texture" src="a\b.ktx2"/></assets>)")),
+                "asset src may not use backslashes");
+    require(rejects(make_doc("", R"(<pool src="../pool.bin" byteLength="16"/>)")),
+                "pool src follows the same path policy");
+    require(rejects(make_doc(R"(<metadata><license src="../LICENSE"/></metadata>)")),
+                "license src follows the same path policy");
+    require(rejects(R"(<g3d version="1.0"><assets src="../assets.g3d"/><scene><node id="root"/></scene></g3d>)"),
+                "an external section src follows the same path policy");
+    require(accepts(make_doc(R"(<assets><asset id="t" type="texture" src="/private/app/t.ktx2" relativePath="false"/></assets>)")),
+                "relativePath=false declares an application-private location");
+    {
+        std::string deep = R"(<g3d version="1.0"><scene><node id="n0">)";
+        for (int d = 1; d <= 70; ++d) deep += "<node id=\"n" + std::to_string(d) + "\">";
+        for (int d = 0; d <= 70; ++d) deep += "</node>";
+        deep += "</scene></g3d>";
+        require(rejects(deep), "XML nesting depth is capped at 64");
+    }
 
     // ---- §8 assets, variants and slots ------------------------------------------------
     require(accepts(make_doc(variant_set)), "one default variant per set");
@@ -264,6 +402,192 @@ int main() {
                          R"(<bufferView id="v" buffer="b" byteOffset="0" byteLength="48"/><bufferView id="vi" buffer="b" byteOffset="64" byteLength="6"/>)")),
                 "a component boundary inside a stride is a warning");
 
+    // ---- pool bytes (BINARY.md §2–§10) ------------------------------------------------
+    {
+        const auto path = pool_case("bytes_valid",
+            pool_doc("bytes_valid.bin", 80, small_buffer, small_views, small_geometry),
+            small_pool_bytes());
+        const auto loaded = g3d::load(path);
+        require(loaded.valid(), "a pool whose exact-size file satisfies stream semantics loads");
+        if (!loaded.valid()) for (const auto& d : loaded.diagnostics) std::printf("    %s\n", d.message.c_str());
+    }
+    {
+        const auto path = write_pool_doc("missing_pool",
+            pool_doc("definitely_absent_pool.bin", 80, small_buffer, small_views, small_geometry));
+        require(load_rejects(path, "cannot open pool file"), "a missing pool file is rejected");
+    }
+    {
+        auto bytes = small_pool_bytes();
+        bytes.resize(79);
+        auto path = pool_case("truncated_pool",
+            pool_doc("truncated_pool.bin", 80, small_buffer, small_views, small_geometry), bytes);
+        require(load_rejects(path, "79 bytes"), "a truncated pool is rejected against @byteLength");
+        bytes.push_back(0);
+        bytes.push_back(0);
+        path = pool_case("oversized_pool",
+            pool_doc("oversized_pool.bin", 80, small_buffer, small_views, small_geometry), bytes);
+        require(load_rejects(path, "81 bytes"), "extra bytes beyond @byteLength are rejected");
+    }
+    {
+        auto bytes = small_pool_bytes();
+        bytes[64] = 3;
+        const auto path = pool_case("bad_index",
+            pool_doc("bad_index.bin", 80, small_buffer, small_views, small_geometry), bytes);
+        require(load_rejects(path, "outside [0, positions.count=3)"),
+                "an out-of-range triangle index is rejected");
+    }
+    {
+        auto bytes = small_pool_bytes();
+        bytes[0] = 0x00;
+        bytes[1] = 0x00;
+        bytes[2] = 0xc0;
+        bytes[3] = 0x7f; // quiet NaN in positions[0].x
+        const auto path = pool_case("nonfinite_position",
+            pool_doc("nonfinite_position.bin", 80, small_buffer, small_views, small_geometry), bytes);
+        require(load_rejects(path, "not finite"), "non-finite decoded floats are rejected");
+    }
+    {
+        auto bytes = small_pool_bytes();
+        bytes[40] = 1;
+        const auto path = pool_case("nonzero_padding",
+            pool_doc("nonzero_padding.bin", 80, small_buffer, small_views, small_geometry), bytes);
+        require(load_rejects(path, "non-zero padding"), "non-zero padding between views is rejected");
+    }
+    {
+        const char* views =
+            R"(<bufferView id="vn" buffer="b" byteOffset="0" byteLength="12" byteStride="4"/>
+               <bufferView id="v" buffer="b" byteOffset="16" byteLength="36"/>
+               <bufferView id="vi" buffer="b" byteOffset="64" byteLength="6" target="elementArrayBuffer"/>)";
+        const char* geometry =
+            R"(<geometry id="g"><positions count="3" view="v" componentType="float32"/><normals count="3" view="vn" componentType="int8" normalized="true"/><indices count="3" view="vi" componentType="uint16"/></geometry><primitive id="p" geometry="g" material="m"/>)";
+        std::vector<uint8_t> bytes(80, 0);
+        bytes[0] = 127;
+        bytes[4] = 127;
+        bytes[8] = 127;
+        bytes[66] = 1;
+        bytes[68] = 2;
+        auto path = pool_case("interleaved_valid",
+            pool_doc("interleaved_valid.bin", 80, small_buffer, views, geometry), bytes);
+        require(g3d::load(path).valid(), "an interleaved stream exactly filling its stride loads");
+        bytes[3] = 1;
+        path = pool_case("interleaved_padding",
+            pool_doc("interleaved_padding.bin", 80, small_buffer, views, geometry), bytes);
+        require(load_rejects(path, "non-zero padding"),
+                "non-zero padding inside an interleaved stride is rejected");
+    }
+    {
+        const auto path = write_pool_doc("overflow_offset",
+            pool_doc("overflow_offset.bin", 80,
+                     R"(<buffer id="b" byteOffset="9000000000000000000" byteLength="1000000000000000000" align="1"/>)",
+                     small_views, small_geometry));
+        require(load_rejects(path, "overflow"), "offset arithmetic overflow is rejected before byte access");
+    }
+    {
+        const auto path = write_pool_doc("missing_buffer_ref",
+            pool_doc("missing_buffer_ref.bin", 80, small_buffer,
+                     R"(<bufferView id="v" buffer="ghost" byteOffset="0" byteLength="36"/>
+                        <bufferView id="vi" buffer="b" byteOffset="64" byteLength="6" target="elementArrayBuffer"/>)",
+                     small_geometry));
+        require(load_rejects(path, "unknown buffer id: ghost"), "a view referencing a missing buffer is rejected");
+    }
+    {
+        const auto path = write_pool_doc("buffer_beyond_pool",
+            pool_doc("buffer_beyond_pool.bin", 80,
+                     R"(<buffer id="b" byteOffset="64" byteLength="32" align="16"/>)",
+                     small_views, small_geometry));
+        require(load_rejects(path, "beyond pool/@byteLength=80"),
+                "a buffer extending beyond the pool length is rejected");
+    }
+    {
+        const char* views =
+            R"(<bufferView id="vn" buffer="b" byteOffset="0" byteLength="9"/>
+               <bufferView id="vt" buffer="b" byteOffset="12" byteLength="12"/>
+               <bufferView id="v" buffer="b" byteOffset="24" byteLength="36"/>
+               <bufferView id="vi" buffer="b" byteOffset="64" byteLength="6" target="elementArrayBuffer"/>)";
+        const char* geometry =
+            R"(<geometry id="g"><positions count="3" view="v" componentType="float32"/><normals count="3" view="vn" componentType="int8" normalized="true"/><tangents count="3" view="vt" componentType="int8" normalized="true"/><indices count="3" view="vi" componentType="uint16"/></geometry><primitive id="p" geometry="g" material="m"/>)";
+        std::vector<uint8_t> bytes(80, 0);
+        bytes[0] = 127; bytes[3] = 127; bytes[6] = 127;
+        bytes[12] = 127; bytes[15] = 127;
+        bytes[16] = 127; bytes[19] = 127;
+        bytes[20] = 127; bytes[23] = 127;
+        bytes[66] = 1; bytes[68] = 2;
+        auto path = pool_case("attrs_valid",
+            pool_doc("attrs_valid.bin", 80, small_buffer, views, geometry), bytes);
+        require(g3d::load(path).valid(), "unit normals and tangent w=1 load from the pool");
+        bytes[3] = 64;
+        path = pool_case("bad_normal",
+            pool_doc("bad_normal.bin", 80, small_buffer, views, geometry), bytes);
+        require(load_rejects(path, "not unit length"), "a non-unit normal is rejected");
+        bytes = std::vector<uint8_t>(80, 0);
+        bytes[0] = 127; bytes[3] = 127; bytes[6] = 127;
+        bytes[12] = 127; bytes[15] = 126;
+        bytes[16] = 127; bytes[19] = 127;
+        bytes[20] = 127; bytes[23] = 127;
+        bytes[66] = 1; bytes[68] = 2;
+        path = pool_case("bad_tangent_w",
+            pool_doc("bad_tangent_w.bin", 80, small_buffer, views, geometry), bytes);
+        require(load_rejects(path, "must be exactly -1 or +1"), "a tangent w other than -1/+1 is rejected");
+    }
+    {
+        const char* views =
+            R"(<bufferView id="v" buffer="b" byteOffset="0" byteLength="18"/>
+               <bufferView id="vi" buffer="b" byteOffset="32" byteLength="6" target="elementArrayBuffer"/>)";
+        const std::string quantized =
+            R"(<geometry id="g"><positions count="3" view="v" componentType="uint16"><quantization offset="-1 -1 -1" scale="2 2 2" min="-1 -1 -1" max="1 1 1"/></positions><indices count="3" view="vi" componentType="uint16"/></geometry><primitive id="p" geometry="g" material="m"/>)";
+        const char* buffer = R"(<buffer id="b" byteOffset="0" byteLength="48" align="16"/>)";
+        std::vector<uint8_t> bytes(48, 0);
+        bytes[34] = 1; bytes[36] = 2;
+        auto path = pool_case("quantized_valid",
+            pool_doc("quantized_valid.bin", 48, buffer, views, quantized), bytes);
+        require(g3d::load(path).valid(), "a quantized positions stream decodes inside its declared box");
+        const std::string inverted =
+            R"(<geometry id="g"><positions count="3" view="v" componentType="uint16"><quantization offset="0 0 0" scale="-2 -2 -2" min="0 0 0" max="-2 -2 -2"/></positions><indices count="3" view="vi" componentType="uint16"/></geometry><primitive id="p" geometry="g" material="m"/>)";
+        path = pool_case("quantized_range",
+            pool_doc("quantized_range.bin", 48, buffer, views, inverted), bytes);
+        require(load_rejects(path, "decodes outside"), "a decoded quantized value outside [min,max] is rejected");
+    }
+    {
+        const char* buffer = R"(<buffer id="b" byteOffset="0" byteLength="112" align="16"/>)";
+        const char* views =
+            R"(<bufferView id="v" buffer="b" byteOffset="0" byteLength="36"/>
+               <bufferView id="vj" buffer="b" byteOffset="48" byteLength="12"/>
+               <bufferView id="vw" buffer="b" byteOffset="64" byteLength="24"/>
+               <bufferView id="vi" buffer="b" byteOffset="96" byteLength="6" target="elementArrayBuffer"/>)";
+        const char* geometry =
+            R"(<geometry id="g"><positions count="3" view="v" componentType="float32"/><joints0 count="3" view="vj" componentType="uint8"/><weights0 count="3" view="vw" componentType="uint16" normalized="true"/><indices count="3" view="vi" componentType="uint16"/></geometry><primitive id="p" geometry="g" material="m" skin="sk"/>)";
+        const char* scene = R"(<node id="root"><node id="a"/><node id="b"/></node>)";
+        std::vector<uint8_t> bytes(112, 0);
+        for (int v = 0; v < 3; ++v) {
+            for (int c = 0; c < 4; ++c) bytes[48 + v * 4 + c] = 1;
+            bytes[64 + v * 8] = 0xff;
+            bytes[64 + v * 8 + 1] = 0xff;
+        }
+        bytes[98] = 1; bytes[100] = 2;
+        auto path = pool_case("skin_valid",
+            pool_doc("skin_valid.bin", 112, buffer, views, geometry, skin_head, "", scene), bytes);
+        require(g3d::load(path).valid(), "unit weights over an in-range repeated joint load");
+        auto bad = bytes;
+        bad[64] = 0x00; bad[65] = 0x80;
+        path = pool_case("bad_weight_sum",
+            pool_doc("bad_weight_sum.bin", 112, buffer, views, geometry, skin_head, "", scene), bad);
+        require(load_rejects(path, "sums to"), "weights0 that do not sum to 1 are rejected");
+        bad = bytes;
+        bad[48] = 0; bad[49] = 2; bad[50] = 2; bad[51] = 2;
+        path = pool_case("bad_weight_tail",
+            pool_doc("bad_weight_tail.bin", 112, buffer, views, geometry, skin_head, "", scene), bad);
+        require(load_rejects(path, "repeats joint"), "zero-weight joint padding must repeat the active joint");
+        bad = bytes;
+        for (int c = 0; c < 4; ++c) bad[48 + c] = 2;
+        path = pool_case("bad_joint_range",
+            pool_doc("bad_joint_range.bin", 112, buffer, views, geometry, skin_head, "", scene), bad);
+        require(load_rejects(path, "must be below the 2 joints"), "a joints0 index outside the skeleton is rejected");
+    }
+#ifdef G3D_FIXTURES_DIR
+    require(g3d::load(std::filesystem::path(G3D_FIXTURES_DIR) / "valid_pool.g3d").valid(),
+            "the repository positive pool fixture loads");
+#endif
+
     // ---- §9 skeletons -----------------------------------------------------------------
     require(accepts(make_doc(rig, "", "", R"(<node id="root"><node id="a"/><node id="b"/></node>)")),
                 "a two-joint skeleton with identity bind matrices is valid");
@@ -279,6 +603,20 @@ int main() {
     require(rejects(make_doc(R"(<skeletons><skeleton id="rig" nodes="a b"><joint id="a" parent=""/><joint id="b" parent=""/></skeleton></skeletons>)",
                              "", "", R"(<node id="root"><node id="a"/><node id="b"/></node>)")),
                 "the joint graph is single-root");
+    require(rejects(make_doc(R"(<skeletons><skeleton id="rig" nodes="a"><joint id="a" parent=""/></skeleton></skeletons>)",
+                             "", "", R"(<node id="root"/>)")),
+                "every joint id must name a scene node");
+    require(rejects(make_doc(R"(<skeletons><skeleton id="rig" nodes="a b"><joint id="a" parent=""/></skeleton></skeletons>)",
+                             "", "", R"(<node id="root"><node id="a"/><node id="b"/></node>)")),
+                "skeleton/@nodes names joints, not scene nodes");
+    require(rejects(make_doc(R"(<skeletons><skeleton id="s1" nodes="a"><joint id="a" parent=""/></skeleton>
+                               <skeleton id="s2" nodes="a"><joint id="a" parent=""/></skeleton></skeletons>)",
+                             "", "", R"(<node id="root"><node id="a"/></node>)")),
+                "joint ids are unique across the document, not per skeleton");
+    require(rejects(make_doc(R"(<skeletons><skeleton id="s1" nodes="a"><joint id="a" parent=""/></skeleton>
+                               <skeleton id="s2" nodes="b"><joint id="b" parent="a"/></skeleton></skeletons>)",
+                             "", "", R"(<node id="root"><node id="a"/><node id="b"/></node>)")),
+                "a joint parent belongs to the same skeleton");
     require(rejects(make_doc(R"(<skeletons><skeleton id="rig" nodes="a"><joint id="a" parent=""/>
                                <inverseBindMatrices count="1">1 0 0 0</inverseBindMatrices></skeleton></skeletons>)",
                              "", "", R"(<node id="root"><node id="a"/></node>)")),
@@ -288,10 +626,12 @@ int main() {
                              "", "", R"(<node id="root"><node id="a"/></node>)")),
                 "inverse bind matrices are float32");
     require(rejects(make_doc(R"(<skeletons><skeleton id="rig" nodes="a"><joint id="a" parent=""/></skeleton>
-                               <skin id="sk" skeleton="rig" maxInfluences="8"/></skeletons>)")),
+                               <skin id="sk" skeleton="rig" maxInfluences="8"/></skeletons>)",
+                             "", "", R"(<node id="root"><node id="a"/></node>)")),
                 "maxInfluences is 1, 2 or 4 in v1.0");
     require(rejects(make_doc(R"(<skeletons><skeleton id="rig" nodes="a"><joint id="a" parent=""/></skeleton>
-                               <skin id="sk" skeleton="rig"><bind node="a" mode="dualQuaternion"/></skin></skeletons>)")),
+                               <skin id="sk" skeleton="rig"><bind node="a" mode="dualQuaternion"/></skin></skeletons>)",
+                             "", "", R"(<node id="root"><node id="a"/></node>)")),
                 "dualQuaternion is an extension, not a v1.0 bind mode");
     require(rejects(make_doc(rig, R"(<primitive id="p2" geometry="g" material="m" skin="sk"/>)")),
                 "a skinned primitive needs joints0 and weights0");
@@ -410,13 +750,29 @@ int main() {
     // ---- repository samples -----------------------------------------------------------
 #ifdef G3D_SAMPLES_DIR
     const std::filesystem::path samples = G3D_SAMPLES_DIR;
-    for (const char* name : {"v1/character.g3d", "primitives/triangle.g3d", "primitives/square.g3d",
+    for (const char* name : {"primitives/triangle.g3d", "primitives/square.g3d",
                              "primitives/sphere.g3d", "primitives/cylinder.g3d", "primitives/torus.g3d",
                              "primitives/flat.g3d"}) {
         const auto parsed = g3d::load(samples / name);
         require(parsed.valid(), std::string("repository sample parses: ") + name);
         if (!parsed.valid())
             for (const auto& d : parsed.diagnostics) std::printf("  %s:%zu: %s\n", name, d.line, d.message.c_str());
+    }
+    {
+        const auto character = samples / "v1/character.g3d";
+        std::ifstream file(character, std::ios::binary);
+        std::ostringstream xml;
+        xml << file.rdbuf();
+        const auto parsed = g3d::parse(xml.str(), character);
+        require(parsed.valid(), "repository sample parses structurally: v1/character.g3d");
+        if (!parsed.valid())
+            for (const auto& d : parsed.diagnostics) std::printf("  v1/character.g3d:%zu: %s\n", d.line, d.message.c_str());
+        const auto loaded = g3d::load(character);
+        bool missing_pool = false;
+        for (const auto& d : loaded.diagnostics)
+            if (d.message.find("cannot open pool file") != std::string::npos) missing_pool = true;
+        require(!loaded.valid() && missing_pool,
+                "canonical sample reports its deliberately absent pool file");
     }
 #endif
 

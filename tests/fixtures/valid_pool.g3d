@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<g3d version="1.0">
+  <mesh>
+    <pool src="valid_pool.bin" byteLength="80">
+      <buffer id="b" byteOffset="0" byteLength="80" align="16"/>
+    </pool>
+    <bufferView id="v" buffer="b" byteOffset="0" byteLength="36"/>
+    <bufferView id="vi" buffer="b" byteOffset="64" byteLength="6" target="elementArrayBuffer"/>
+    <geometry id="g">
+      <positions count="3" view="v" componentType="float32"/>
+      <indices count="3" view="vi" componentType="uint16" topology="triangles"/>
+    </geometry>
+    <primitive id="p" geometry="g" material="m"/>
+  </mesh>
+  <materials><material id="m"/></materials>
+  <scene><node id="root"><mesh ref="p"/></node></scene>
+</g3d>

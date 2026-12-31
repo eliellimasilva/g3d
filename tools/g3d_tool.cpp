@@ -7,8 +7,9 @@ namespace {
 void usage() {
     std::cout << "G3D tools 0.1.0\n"
               << "Usage:\n"
-              << "  g3d-tool validate <file.g3d>  Check the rules that need no bytes (FORMAT.md §2–§17,\n"
-              << "                                BINARY.md §3–§7); pool and KTX2 bytes are not read\n"
+              << "  g3d-tool validate <file.g3d>  Check the XML rules and, when declared, the pool\n"
+              << "                                bytes (FORMAT.md §2–§17, BINARY.md §2–§7); KTX2\n"
+              << "                                payloads are not read\n"
               << "  g3d-tool inspect <file.g3d>   Print document summary\n"
               << "  g3d-tool --help               Show this help\n";
 }

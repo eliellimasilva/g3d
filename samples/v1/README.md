@@ -56,6 +56,11 @@ layout is arbitrary. The tables below are the real contract: they are computed b
 hand so the byte arithmetic can be reviewed now and checked mechanically once the
 packer exists.
 
+Because `load()` now validates a declared pool against its bytes, validating this
+sample reports that `character.bin` is missing; `parse()` still checks the XML and
+metadata structurally, and `tests/fixtures/valid_pool.g3d` is the compact positive
+pool fixture until the packer produces the canonical binary.
+
 ## Pool layout
 
 All `byteOffset` values of a `<buffer>` are absolute in the pool; all
@@ -164,7 +169,8 @@ same data as `float32`.
 
 ## What `g3d-tool validate` checks, and what it cannot
 
-A clean run on this file proves the rules that are visible in the document alone:
+A structural pass on this file (and, once `character.bin` exists, a clean
+`g3d-tool validate` run) proves:
 
 - root, version, section names and order, id shape and per-category uniqueness, and
   **every** reference of the §2 table — `buffer`, `bufferView`, `skeleton`, `skin`,
@@ -175,8 +181,9 @@ A clean run on this file proves the rules that are visible in the document alone
   `byteStride` a multiple of 4, a stream either text or view and never both;
 - the §10 stream table: `componentType` per stream, normalisation, `count` equality with
   `positions.count`, dense morph arithmetic, and quantization `min`/`max` agreement;
-- the §9 skeleton rules: `@nodes` ⇔ `<joint>` in both directions, single root,
-  cycle-free parents, `inverseBindMatrices.count == joints`, `maxInfluences`,
+- the §9 skeleton rules: `@nodes` names the skeleton's `<joint>` ids in both
+  directions, every joint id matches a scene `<node>` and is globally unique, single
+  root, cycle-free parents, `inverseBindMatrices.count == joints`, `maxInfluences`,
   `skin` ⇔ skin streams;
 - §12–§16 value domains and ranges — `alphaMode`, `colorspace`, `kind`, `topology`,
   `@target`, `@workflow`, camera and light field sets, cone ordering — plus
@@ -185,19 +192,24 @@ A clean run on this file proves the rules that are visible in the document alone
   set, quaternion norms and non-zero scales;
 - every §17 ceiling.
 
-It does **not** check, because these need bytes that are not in this repository:
+When `character.bin` is present, `load()` also checks its exact 21 248-byte size,
+zero-filled padding (including the two reserved bytes inside each 36-byte vertex
+stride), index values inside `[0, positions.count)`, per-vertex `weights0` sums and
+zero-weight joint repetition, `joints0` ranges, unit normals, `tangent.w ∈ {−1,+1}`,
+and the decoded range of the quantized body positions. Until then, `g3d-tool validate`
+reports the missing pool file as an error; `parse()` remains the structural-only path.
 
-- that `character.bin` and the eight `.ktx2` files exist, that the pool is exactly
-  21 248 bytes, and that the padding bytes are zero-filled;
-- index values inside `[0, positions.count)`, per-vertex `weights0` sums, unit normals,
-  `tangent.w ∈ {−1, +1}`, and the decoded range of the quantized positions;
+It does **not** check, even with the pool present:
+
 - the KTX2 header rules of §8.3, including `supercompressionScheme = NONE`, native
   `vkFormat`, DFD consistency, `kind` vs header topology and `layer < layerCount`;
 - the rule-6 agreement of dimensions, layers, faces and levels across a `textureSet`;
-- §5 path containment and §3 extension prefixes, which the parser does not enforce yet.
+- `colors0` component count/range and animation time/value semantics from pool bytes.
 
-So a passing run here is *not* conformance: it says the document is self-consistent,
-not that its bytes are. [docs/FORMAT.md](../../docs/FORMAT.md) §19 keeps the same two
+The parser does check §3 extension prefixes and the §5 path policy on `src` strings, but
+it does not load or resolve external sections or preserve ignored extension content for
+round-trip. So a structural pass here is *not* conformance: it says the document is
+self-consistent, not that its bytes are. [docs/FORMAT.md](../../docs/FORMAT.md) §19 keeps the same
 lists as the normative statement of coverage, including the open item on the
 `channel*=` value grammar — §12 shows letters in one slot and semantic names in
 another, so no validator can check that attribute until the grammar is fixed.
@@ -207,6 +219,9 @@ another, so no validator can check that attribute until the grammar is fixed.
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-./build/g3d-tool validate samples/v1/character.g3d
+./build/g3d-tool validate tests/fixtures/valid_pool.g3d
 ctest --test-dir build --output-on-failure
 ```
+
+`g3d-tool validate samples/v1/character.g3d` currently exits with the diagnostic that
+`character.bin` is missing, as described above.

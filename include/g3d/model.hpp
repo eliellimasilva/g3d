@@ -87,6 +87,13 @@ struct Primitive {
  std::size_t line{1};
 };
 
+struct Pool {
+ bool present{false};
+ std::string src;
+ long long byte_length{-1};
+ std::size_t line{1};
+};
+
 struct Buffer {
  std::string id;
  long long byte_offset{-1};
@@ -230,6 +237,7 @@ struct Document {
  std::vector<TextureSet> texture_sets;
  std::vector<Geometry> geometries;
  std::vector<Primitive> primitives;
+ Pool pool;
  std::vector<Buffer> buffers;
  std::vector<BufferView> views;
  std::vector<Skeleton> skeletons;
@@ -247,8 +255,9 @@ struct Document {
 /// Parse G3D v1.0: structure (root, section order, ids, references) and the semantic
 /// rules that need no bytes — value domains, §17 limits, cross-element arithmetic. This
 /// parser supports a restricted XML subset and does not load external section files or
-/// the pool. A valid result does not imply the pool or the `.ktx2` payloads conform.
+/// the pool. A valid parse does not imply the pool or the `.ktx2` payloads conform.
 [[nodiscard]] Document parse(std::string_view xml, std::filesystem::path source_path = {});
-/// Read a document from disk; I/O errors are returned as diagnostics.
+/// Read a document from disk and, when it declares a pool, validate its bytes too;
+/// I/O and byte errors are returned as diagnostics.
 [[nodiscard]] Document load(const std::filesystem::path& path);
 } // namespace g3d

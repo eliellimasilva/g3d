@@ -111,9 +111,14 @@ Ids are case-sensitive, unique within their category, and **must** match
 | camera | `<camera id>` | `<node><camera ref>` |
 | light | `<light id>` | `<node><light ref>` |
 | animation / sampler | `<animation id>`, `<sampler id>` | `<channel sampler>` |
-| node | `<node id>` | `channel/@target`, `body/@node`, `<bind node>`, `skeleton/@nodes` |
+| node | `<node id>` | `channel/@target`, `body/@node`, `<bind node>` |
 | collision body | `<body id>` | — |
 | morph target | `<target id>` | `primitive/@morphWeights` order only |
+
+`skeleton/@nodes` is **not** a list of scene-node ids: it is a list of joint ids
+declared by that skeleton (§9). Every `<joint id>` must equal the id of a scene `<node>`
+and joint ids are unique across the whole document, not per skeleton, because a joint
+is the node it transforms.
 
 Different categories **may** reuse the same string; `<material id="body">` and
 `<geometry id="body">` are two different things. `name=` is descriptive and is never a
@@ -373,14 +378,18 @@ requires nor forbids it.
 </skeletons>
 ```
 
-- A `<joint>` **must** reference a `<node>` by the same id, and that node **must**
-  exist in `scene`. Joints are nodes: there is no second transform hierarchy to keep
-  in sync, which is the only reason `skeleton/@nodes` and `<joint parent>` can be
-  validated offline.
-- `skeleton/@nodes` is a space-separated joint id list, **and its order is
-  normative**: `joints0` indices and `<inverseBindMatrices>` entries both address it
-  positionally. Reordering it re-skins the model.
-- The joint graph is single-root (`parent=""` occurs exactly once) and acyclic. A
+- A `<joint id="X">` is the skinning joint of the scene `<node id="X">`; that node
+  **must** exist in `scene`. Joint ids are unique across the whole document, not per
+  skeleton, so a scene node belongs to at most one skeleton. Joints are nodes: there is
+  no second transform hierarchy to keep in sync, which is the only reason
+  `skeleton/@nodes` and `<joint parent>` can be validated offline.
+- `skeleton/@nodes` is a space-separated list of `<joint>` ids **declared by that
+  skeleton**, and **its order is normative**: `joints0` indices and
+  `<inverseBindMatrices>` entries both address it positionally. Reordering it re-skins
+  the model. It never names a `<node>` directly, and a scene node that is not a
+  declared joint is not a valid entry.
+- `<joint parent>` names another `<joint>` of the same skeleton; `parent=""` marks a
+  root. The joint graph is single-root (`parent=""` occurs exactly once) and acyclic. A
   cycle is an error, not a hang: it is detectable before any traversal.
 - `<inverseBindMatrices>` holds one 4×4 column-major matrix per joint, in
   `@nodes` order. `count` **must** equal the number of joints.
@@ -741,12 +750,18 @@ Security requirements, stated as imperatives because a parser tends to forget th
 `src/model.cpp` collects the document and rejects what a tokenizer and a schema can see:
 root element and version, tag balance, entity syntax, DOCTYPE and processing instructions,
 `>` inside a quoted attribute value, the 8 MiB and depth-64 ceilings, top-level section
-names, order and duplication against §2, presence and non-emptiness of `scene`, id
-presence for every element that declares one, and reference resolution against every
-category of the §2 table — `asset`, `skeleton`, `skin`, `joint`, `geometry`, `buffer`,
-`bufferView`, `primitive`, `material`, `camera`, `light`, `sampler`, `node`, plus
-`channel/@target` resolving against nodes **or** primitives. It records section `@src`
-paths without loading them.
+names, order and duplication against §2, presence and non-emptiness of `scene`,
+unknown non-namespaced elements and attributes at every nesting level against the
+per-element grammar of §2–§16, the extension-prefix rules of §3 (`xmlns:` declarations,
+`extensionsUsed` membership, and failure for any `extensionsRequired` entry because this
+reader implements none), the §5 path policy on `asset`, `pool`, `<license>` and section
+`@src` strings, id presence for every element that declares one, and reference resolution
+against every category of the §2 table — `asset`, `skeleton`, `skin`, `joint`, `geometry`,
+`buffer`, `bufferView`, `primitive`, `material`, `camera`, `light`, `sampler`, `node`,
+plus `channel/@target` resolving against nodes **or** primitives. It records section
+`@src` paths without loading them, and `load()` refuses a file over 8 MiB before reading
+it into memory. `parse()` stays byte-free; `load()` continues into the pool reader when
+the document is valid and declares a `<pool>`.
 
 `src/validate.cpp` then applies the rules that need no bytes, in this order:
 
@@ -775,8 +790,9 @@ paths without loading them.
   **warning** (§4) rather than an error;
 - **quantization** (BINARY.md §6): four attributes of three numbers each, `min == offset`,
   `max == offset + scale` within tolerance, unsigned types only;
-- **skeletons** (§9): `@nodes` ⇔ `<joint>` agreement in both directions, single root,
-  cycle-free parent chain, `inverseBindMatrices.count == joints` and `float32`,
+- **skeletons** (§9): `@nodes` ⇔ `<joint>` agreement in both directions, every joint id
+  matching a scene node and unique across the document, single root, cycle-free parent
+  chain, `inverseBindMatrices.count == joints` and `float32`,
   `maxInfluences ∈ {1,2,4}`, `uint8` joints against 256 joints, skin present ⇔ skin
   streams present;
 - **materials, cameras, lights, animations, collisions** (§12–§15): scalar ranges
@@ -789,26 +805,51 @@ paths without loading them.
   three numbers, `rotation` four and normalised to `1e-4`, no zero scale component;
 - **limits** (§17): each ceiling above is enforced, not merely printed.
 
+`src/pool.cpp` then validates the declared pool bytes when `load()` (rather than
+`parse()`) sees a valid document:
+
+- resolves `pool/@src` under the §5 path policy relative to the document's directory,
+  rejects a missing/unreadable file, and requires the file size to equal
+  `pool/@byteLength` exactly (truncation and extra bytes are errors);
+- re-checks every buffer range against the pool and every stream address against its
+  view with overflow-checked 64-bit arithmetic before reading;
+- decodes indexed and interleaved streams little-endian: triangle indices against
+  `positions.count`, unit normals within `1e-4`, tangent `w` equal to ±1, symmetric
+  normalisation rejecting the signed minimum (`−128`/`−32768`), and finite floats;
+- checks per-vertex `weights0` sums within `1e-4`, the contiguous zero-weight tail and
+  its repeated joint index, and `joints0` indices against the skin's skeleton;
+- checks the decoded range of quantized positions against `<quantization> min/max`,
+  finite morph positions/normals, and finite inverse bind matrices;
+- requires every byte inside a bufferView not covered by a declared stream, padding
+  inside an interleaved stride, and padding between views/buffers to be zero-filled
+  (BINARY.md §4).
+
 It does **not** yet check — and a clean `g3d-tool validate` run therefore proves none
 of this:
 
-- **bytes of any kind**: the pool file's existence and size against `pool/@byteLength`,
-  zero-filled padding, index values inside `[0, positions.count)`, per-vertex weight sums,
-  unit normals, `tangent.w ∈ {−1, +1}`, and the decoded range of a quantized stream;
 - **KTX2 payloads**: all six header rules of §8.3, `layerCount` against a `layer` index,
   and the rule-6 agreement of dimensions, layers, faces and levels across a `textureSet`;
+- **byte-decoded `colors0`**: the 3-vs-4 component count and 0..1 colour range are not
+  read from pool bytes;
+- **animation stream semantics**: `input`/`output` times, monotonicity and per-property
+  component counts beyond the XML-level count equality;
 - **`.g3dp`**: nothing. There is no reader, no writer and no packer in this repository;
-- **§3 extensions**: the prefix rules, and therefore the rejection of an unknown
-  non-namespaced element or attribute name. Today an unrecognised nested name is ignored,
-  which also means a misspelled `componenttype=` is not caught by being unknown — only by
-  being absent;
-- **§5 path containment**: `src` strings are recorded and used as identifiers, not
-  resolved, so `..`, absolute paths and URLs are not yet refused;
+- **§3 extension round-trip**: unknown extension elements and attributes with a valid
+  optional prefix are ignored, not preserved for re-emit; required extensions are always
+  rejected because none are implemented here;
+- **§5 external sections**: `@src` paths are policy-checked but not loaded or resolved,
+  and the "inline or external, never both" rule and non-recursion are not yet enforced;
+  `relativePath="false"` assets are exempt from the package path policy by design;
+- **§7 metadata**: field cardinality, ISO-8601 `createdAt` shape and `license` `src`/text
+  exclusivity are not checked;
 - **runtime selection**: whether a `when` condition is satisfiable on a real device, and
   how `prefer` breaks ties between satisfied variants.
 
-The same list is mirrored in `samples/v1/README.md`, so a reader validating the
-canonical sample cannot mistake a structural pass for semantic conformance.
+Because `samples/v1/character.bin` is deliberately absent, `g3d-tool validate` on the
+canonical sample currently reports the missing pool file; structural checks still pass
+through `parse()`. The same boundary is mirrored in `samples/v1/README.md`, so a reader
+validating the canonical sample cannot mistake a structural pass for semantic
+conformance.
 
 **Open items carried by this draft**, in order of blocking power:
 

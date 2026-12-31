@@ -15,7 +15,14 @@ void report(Document& doc, std::size_t line, std::string message,
 /// and "0.1.2" are rejected rather than silently truncated.
 bool number_text(std::string_view text, double& out);
 
+/// The §5 relative-path policy for package-relative @src values.
+bool safe_relative_path(std::string_view path, std::string& reason);
+
 /// Semantic rules that need no bytes: value domains, §17 limits, and the arithmetic
 /// between declarations. Called by parse() once the document is collected.
 void validate(Document& doc);
+
+/// BINARY.md byte checks for the declared pool. Called by load() on an otherwise valid
+/// document; parse() deliberately never touches the filesystem.
+void validate_pool_bytes(Document& doc);
 } // namespace g3d
