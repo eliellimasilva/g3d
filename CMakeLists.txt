@@ -15,6 +15,8 @@ set_target_properties(g3d PROPERTIES CXX_EXTENSIONS OFF)
 if(G3D_BUILD_TOOLS)
     add_executable(g3d-tool tools/g3d_tool.cpp)
     target_link_libraries(g3d-tool PRIVATE G3D::g3d)
+    add_executable(gltf2g3d tools/gltf2g3d.cpp)
+    target_link_libraries(gltf2g3d PRIVATE G3D::g3d)
 endif()
 
 if(G3D_BUILD_TESTS)

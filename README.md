@@ -22,6 +22,7 @@ g3d-tool validate path/to/model.g3da
 g3d-tool inspect path/to/model.g3d
 g3d-tool inspect path/to/model.g3da
 g3d-tool pack path/to/model.g3d path/to/model.g3da [--digest]
+gltf2g3d path/to/model.gltf path/to/model.g3d
 g3d-tool --help
 ```
 
