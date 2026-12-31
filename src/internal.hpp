@@ -25,4 +25,7 @@ void validate(Document& doc);
 /// BINARY.md byte checks for the declared pool. Called by load() on an otherwise valid
 /// document; parse() deliberately never touches the filesystem.
 void validate_pool_bytes(Document& doc);
+
+/// Byte checks for pool bytes already read into memory (used by load_archive()).
+void validate_pool_data(Document& doc, const std::vector<std::uint8_t>& data);
 } // namespace g3d

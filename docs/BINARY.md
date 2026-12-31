@@ -189,9 +189,11 @@ the comparison. In the canonical sample the tightest stream of the interleaved v
 | pool inside an archive | `pool.bin` | always the canonical name |
 
 Within a `.g3da` the pool entry is **`pool.bin`**, not `<stem>.bin`, so that an archive
-built from a differently-named source is byte-identical to one that is not. Entry
-names are the same relative paths the document uses in `@src`, with no rewriting, so
-an extracted tree and an archive address the same files by the same strings.
+built from a differently-named pool source is byte-identical to one that is not. When
+packing, the writer rewrites the embedded document's `<pool src>` to `pool.bin`; this is
+the only XML rewrite and the authoring `.g3d` on disk is left untouched. All other
+entry names are the same relative paths the document uses in `@src`, with no rewriting,
+so an extracted tree and an archive address those files by the same strings.
 
 ## 9. G3D Archive (`.g3da`)
 
@@ -226,41 +228,56 @@ the one job of being read by a GPU driver's loader.
 | 4 | 1 | formatVersion | `1` |
 | 5 | 1 | headerSize | `64`; a reader **must** skip `headerSize − 64` extra bytes rather than reject a later version |
 | 6 | 2 | flags | bit 0 compression — **reserved, must be 0**; bit 1 digest present; bits 2–15 reserved, must be 0 |
-| 8 | 4 | entryCount | |
+| 8 | 4 | entryCount | ≤ 65 536 (§9.7) |
 | 12 | 4 | mainXmlEntry | index into the entry table of the document; `0xFFFFFFFF` if none |
 | 16 | 4 | nameBlobLength | |
 | 20 | 4 | — | reserved, must be 0 |
-| 24 | 8 | entryTableOffset | |
+| 24 | 8 | entryTableOffset | at least `headerSize` |
 | 32 | 8 | entryTableLength | record area plus name blob |
-| 40 | 8 | payloadEnd | first byte after all content |
-| 48 | 1 | contentDigestKind | 0 none, 1 sha256 |
+| 40 | 8 | payloadEnd | first byte after the unpadded content region: table end, or digest end when present |
+| 48 | 1 | contentDigestKind | 0 none, 1 sha256 (32 bytes) |
 | 49 | 3 | — | reserved, must be 0 |
-| 52 | 8 | contentDigestOffset | 0 when `contentDigestKind == 0` |
+| 52 | 8 | contentDigestOffset | 0 when `contentDigestKind == 0`; otherwise the table end |
 | 60 | 4 | headerCRC32 | CRC32 of bytes `[0, 60)` |
 
 `headerCRC32` is the last field precisely so that the CRC covers every field that
 tells the reader where to look. A reader **must** verify it before trusting
 `entryTableOffset`, and **must** treat a mismatch as "this is not a G3D archive",
-not as "let me try the table anyway".
+not as "let me try the table anyway". It **must** also reject `headerSize < 64`,
+`headerSize` past the file end, `headerSize + entryTableLength > 8 MiB`, unknown
+`contentDigestKind` values, and a mismatch between flags bit 1 and
+`contentDigestKind != 0`. Extra bytes allowed by a future `headerSize > 64` are
+skipped and are not interpreted by this revision.
+
+`payloadEnd` marks the end of the content before trailing padding. Without a digest,
+`payloadEnd` equals `entryTableOffset + entryTableLength`. With a digest,
+`contentDigestOffset` equals the end of the entry table, the digest occupies the next
+32 bytes and covers `[0, contentDigestOffset)`, and `payloadEnd` equals
+`contentDigestOffset + 32`. The file is then zero-padded to the next multiple of 8;
+those trailing pad bytes are not part of `payloadEnd`.
 
 ### 9.3 Entry record — 48 bytes
 
 | offset | size | field | notes |
 |---|---|---|---|
 | 0 | 4 | nameOffset | into the name blob |
-| 4 | 2 | nameLength | ≤ 1024 |
+| 4 | 2 | nameLength | 1..1024 |
 | 6 | 1 | kind | 0 xml, 1 ktx2, 2 bin, 3 other |
 | 7 | 1 | — | reserved, must be 0 |
-| 8 | 8 | fileOffset | absolute in the `.g3da` |
-| 16 | 8 | storedLength | bytes on disk |
+| 8 | 8 | fileOffset | absolute in the `.g3da`; must be a multiple of `alignment` |
+| 16 | 8 | storedLength | bytes on disk, ≤ 4 GiB − 1 |
 | 24 | 8 | originalLength | **must** equal `storedLength` (STORED) |
-| 32 | 4 | alignment | the alignment the entry was placed at |
-| 36 | 4 | crc32 | over the entry's stored bytes |
+| 32 | 4 | alignment | power of two, at least the §9.4 minimum for `kind` |
+| 36 | 4 | crc32 | IEEE CRC32 over the entry's stored bytes (`0` for an empty entry) |
 | 40 | 8 | — | reserved, must be 0 |
 
-Then the name blob: UTF-8 paths, packed with no separators and no terminators, in the
-order the records name them. Records **must** be sorted by name (byte-wise, unsigned)
-so a reader can binary-search and so two packs of the same tree produce the same file.
+Then the name blob: UTF-8 paths, packed with no separators, terminators, gaps or
+trailing bytes, in the order the records name them. Names are 1..1024 bytes, contain no
+NUL, and must satisfy the relative-path policy of `FORMAT.md` §5. Records **must** be
+strictly sorted by name (byte-wise, unsigned, no duplicates) so a reader can
+binary-search and so two packs of the same tree produce the same file. All reserved
+bytes and fields in a record must be zero. An empty entry has no byte range to overlap;
+its `crc32` is still checked against the CRC32 of zero bytes.
 
 ### 9.4 Layout and placement
 
@@ -275,10 +292,19 @@ Each entry starts at the next multiple of its required alignment:
 | `xml` | 16 | cheap, and keeps the document off the pathological 1-byte boundary |
 | `ktx2` | 256 | the same 256 the pool uses for texel/storage views, so a loader sees one alignment rule for all image data |
 | `bin` | 4096 | page boundary: the pool is `mmap`ed and its internal offsets must survive being mapped |
+| `other` | 16 | keeps auxiliary files on the same cheap boundary as XML |
 
-Padding **must** be zero-filled, for the same determinism reason as pool padding.
-The file **must** end at a multiple of 8 so `payloadEnd` can be read with one 64-bit
-load.
+The packer places each entry at exactly the alignment in this table. A reader accepts a
+larger declared alignment when it is a power of two, is at least the minimum for `kind`,
+and divides `fileOffset`. Every entry starts after `headerSize` and must end at or
+before `entryTableOffset`.
+
+Padding **must** be zero-filled, for the same determinism reason as pool padding:
+every byte outside the header `[0, headerSize)`, the entry ranges, the entry table and
+the optional digest is padding, including gaps between entries, between the last entry
+and the table, and after `payloadEnd`. A reader **must** reject any non-zero padding
+byte. The file size **must** equal `round_up(payloadEnd, 8)`; the trailing pad is not
+included in `payloadEnd`, and extra bytes past that aligned end are not a valid archive.
 
 ### 9.5 Determinism
 
@@ -302,31 +328,52 @@ can assert that two packs of the same sample are the same bytes.
 Reference algorithm, with the failure mode of each step stated. Every offset
 arithmetic here is `u64` and **must** be checked.
 
-1. The file is at least 64 bytes. Read the header. Verify magic, `formatVersion`,
-   `headerSize ≥ 64`, reserved fields zero, `flags` bit 0 clear, `headerCRC32`.
-2. `entryTableOffset + entryTableLength ≤ payloadEnd ≤ file size`, computed without
-   overflow. A `.g3da` whose table claims to be past its own end is a hostile file,
-   not a truncated one; the reader **must not** allocate from `entryTableLength` before
-   this check passes.
-3. `entryCount * 48 ≤ entryTableLength`. Compute the name blob length as
-   `entryTableLength − entryCount*48` and verify it equals `nameBlobLength`.
-4. For each record: `nameOffset + nameLength ≤ nameBlobLength`; the name is valid
-   UTF-8, is a relative path, contains no `..` component, no backslash, no leading `/`,
-   and no drive specifier. Reject before using it — this is the path-traversal gate.
-   `fileOffset + storedLength ≤ payloadEnd`. `originalLength == storedLength`.
-   `fileOffset % alignment == 0`.
-5. Entries **must** not overlap each other or the entry table. Sort by `fileOffset`
+1. The file is at least 64 bytes and a multiple of 8. Read the header. Verify magic,
+   `formatVersion == 1`, `headerSize ≥ 64` and within the file, reserved fields zero,
+   `flags` bit 0 clear, no unknown flag bits, and `headerCRC32`.
+2. Check `entryTableOffset ≥ headerSize`,
+   `entryTableOffset + entryTableLength ≤ payloadEnd ≤ file size`, all without
+   overflow. Verify digest consistency: no digest means `payloadEnd` equals the table
+   end and `contentDigestOffset == 0`; a digest means
+   `contentDigestOffset == table end` and `payloadEnd == contentDigestOffset + 32`.
+   Verify `file size == round_up(payloadEnd, 8)`. A `.g3da` whose table claims to be
+   past its own end is a hostile file, not a truncated one; the reader **must not**
+   allocate from `entryTableLength` before these checks pass. Enforce
+   `headerSize + entryTableLength ≤ 8 MiB` before allocation.
+3. `entryCount ≤ 65 536` and `entryCount * 48 ≤ entryTableLength`. Compute the name
+   blob length as `entryTableLength − entryCount*48` and verify it equals
+   `nameBlobLength`.
+4. For each record: reserved fields are zero; `kind` is 0..3; `nameLength` is
+   1..1024; `nameOffset` is the cumulative end of the previous name, so the blob is
+   packed contiguously in record order with no gaps or trailing bytes. The name is
+   valid UTF-8, contains no NUL, is a relative path, contains no `..` component, no
+   backslash, no leading `/`, and no drive specifier, and names are strictly sorted
+   byte-wise and unique. Reject before using it — this is the path-traversal gate.
+   `storedLength ≤ 4 GiB − 1`, `originalLength == storedLength`,
+   `fileOffset ≥ headerSize`, `fileOffset % alignment == 0`, `alignment` is a power of
+   two at least the §9.4 minimum for `kind`, and
+   `fileOffset + storedLength ≤ entryTableOffset`.
+5. Entries **must** not overlap each other. Sort the non-empty ranges by `fileOffset`
    and check pairwise; an archive that overlaps is corrupt, and reading it "anyway"
    yields a model whose geometry silently aliases a texture.
 6. Verify each entry's `crc32` against its bytes. On mismatch, report the entry name —
-   a single corrupt KTX2 should not be diagnosed as "the model failed to load".
-7. Hand the document entry to the XML parser. Resolve `pool/@src` and each
-   `asset/@src` against the entry table by name, not against the filesystem.
-8. Verify the content digest when `contentDigestKind != 0`. This is **recommended**
+   a single corrupt KTX2 should not be diagnosed as "the model failed to load". The
+   CRC32 of zero bytes is `0`, so empty entries are still checked.
+7. Hand the main document entry to the XML parser (`mainXmlEntry` is either
+   `0xFFFFFFFF` or indexes an entry with kind `xml`). Resolve `pool/@src` (canonical
+   `pool.bin`), each relative `asset/@src`, and each referenced file against the entry
+   table by exact name, never against the filesystem. A published document must
+   declare `<pool>` with `src="pool.bin"`, the `pool.bin` entry must have kind `bin`,
+   and its bytes are validated by §3–§7. ASCII geometry streams and
+   `relativePath="false"` assets are rejected in an archive. External section entries
+   are checked for existence but are not loaded recursively by this reader.
+8. Verify the content digest when `contentDigestKind != 0` (SHA-256 over
+   `[0, contentDigestOffset)`). This is **recommended**
    integrity, not authentication: a CRC-32 and a SHA-256 both defend against
    corruption, and neither defends against an adversary who can rewrite the digest.
    Verifying that an archive came from a trusted publisher is signature policy and
    belongs to the application, not to the format.
+9. Verify that every padding byte identified in §9.4 is zero.
 
 ### 9.7 Limits
 
@@ -335,7 +382,7 @@ arithmetic here is `u64` and **must** be checked.
 | entries per archive | 65 536 | keeps a malformed `entryCount` from asking for 3 MiB of table |
 | entry name length | 1 024 bytes | path budget |
 | single entry | 4 GiB − 1 | `storedLength` is 8 bytes; the cap is policy, and pools that big want splitting |
-| header + table | 8 MiB | derived from the entry cap |
+| header + table | 8 MiB | derived from the entry cap; `headerSize + entryTableLength ≤ 8 MiB` |
 | nesting of `.g3da` in `.g3da` | none | FSX wrapping is external and is not visible to a G3D reader |
 
 A reader **should** enforce these before allocation. A validator **must** report a
@@ -348,7 +395,7 @@ violation as an error naming the quantity that broke.
 | pool file | `pool/@byteLength` vs actual size, zero-padding check | truncation, garbage tail |
 | `.g3da` header | `headerCRC32` | any edit of the fields that point at the table |
 | `.g3da` entry | per-entry `crc32` | a corrupted texture or pool |
-| `.g3da` content | optional SHA-256 | accidental modification of the whole archive |
+| `.g3da` content | optional SHA-256 over header, entries and entry table | accidental modification of the archive content before the digest |
 | document | XML well-formedness + reference resolution | everything semantic |
 
 None of these is a signature. G3D v1.0 makes no authenticity claim and no tamper

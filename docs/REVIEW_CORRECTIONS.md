@@ -22,6 +22,8 @@ O arquivo `scheme/model.g3d.sch` **não é uma pendência de especificação**. 
 
 ## 2. Prioridade alta — esclarecer joints, skeletons e nodes
 
+**Status:** resolvido. Decisão: Opção A ( `skeleton/@nodes` contém IDs de `<joint>` ) com IDs de joint globais ao documento. Implementado no parser (`skeleton/@nodes` → referência `joint`; `<joint id>` → referência `node`) e no validador (unicidade global de joint, grafo single-root/acíclico, `@nodes` ⇔ joints em ambas as direções, joint id = id de nó de cena). Coberto por testes com IDs distintos entre joint e node, referências ausentes e duplicadas.
+
 ### Problema
 
 A tabela de categorias de IDs em `FORMAT.md` apresenta `joint` e `node` como categorias distintas, mas inclui `skeleton/@nodes` entre as referências de ambas. No validador, os valores de `skeleton/@nodes` são registrados como referências do tipo `node`; na validação do esqueleto, porém, esses mesmos valores são comparados com IDs de `<joint>`.
@@ -45,6 +47,8 @@ A especificação declara unicidade por categoria em todo o modelo, mas a implem
 **Critério de conclusão:** a regra da especificação, a amostra, o parser e o validador concordam sobre o significado de `skeleton/@nodes`, e os testes cobrem IDs diferentes entre joints e nodes.
 
 ## 3. Prioridade alta — validar o pool binário contra os bytes reais
+
+**Status:** resolvido. `load()`/`load_archive()` abrem o pool, conferem tamanho real, limites, componentes, índices, padding, valores decodificados e overflow. Fixtures positivas/negativas cobrem truncamento, índice inválido, offset que estoura, padding não zero e referência inexistente.
 
 ### O que já é possível verificar sem ler o pool
 
@@ -70,6 +74,8 @@ O caminho do pool deve respeitar a política de caminhos de `FORMAT.md`: não ac
 
 ## 4. Prioridade alta — parser XML e contrato de conformidade
 
+**Status:** resolvido para o subconjunto documentado. O parser próprio permanece (dependência XML externa rejeitada para manter o projeto autocontido); o subconjunto aceito está documentado em `docs/FORMAT.md` §2 e no `README.md`, e testes de segurança cobrem DOCTYPE, entidades desconhecidas, CDATA, múltiplas raízes e instruções de processamento.
+
 ### Problema
 
 G3D escolheu XML 1.0 normal, mas o parser próprio não é um processador XML 1.0 completo. A especificação também diz que elementos/atributos desconhecidos do núcleo são erros e proíbe DTDs e entidades externas. Se a implementação não reconhece toda a gramática, aceitar uma entrada não equivale a demonstrar que ela é XML bem-formado ou que está em conformidade com G3D.
@@ -90,6 +96,8 @@ Independentemente da estratégia:
 **Critério de conclusão:** testes positivos e negativos para cada regra estrutural central, incluindo atributos desconhecidos em elementos aninhados, prefixos de extensão inválidos, XML malformado e ataques de expansão/resolução externa.
 
 ## 5. Prioridade média — gramática do atributo `when`
+
+**Status:** resolvido para o parser/validador. O tokenizador aceita aspas simples e duplas de forma consistente; testes cobrem `*`, `formatSupported`, `apiLevel`, `hasExtension`, `and`, `not`, parênteses e expressões malformadas.
 
 O atributo `when` de variantes de textura é uma DSL fechada, não código executável. A implementação deve reconhecer exatamente a gramática documentada, sem interpretar expressões arbitrárias.
 
@@ -113,6 +121,8 @@ Consolidar em uma tabela normativa os limites de tamanho, contagem, profundidade
 
 ### 6.2 Canais de animação
 
+**Status:** parcialmente resolvido. Contagem de entrada/saída, domínios de property/interpolation e unicidade de (target, property) são validados; monotonicidade e contagem de componentes de saída são verificadas no leitor de pool para streams com `view`. Streams ASCII e valores de tempo ainda não são validados byte a byte.
+
 Finalizar a gramática de `channel`, `sampler`, `input`, `output`, `target` e `interpolation`. Especificar a forma de endereçar morph weights e transformações, a contagem de componentes por propriedade, as regras de tempo e a resolução de IDs. A amostra deve ser validada pelo mesmo conjunto de regras, não apenas servir como documentação visual.
 
 ### 6.3 KTX2 e texture sets
@@ -124,6 +134,8 @@ A especificação requer inspeção do cabeçalho KTX2, dos níveis e do DFD. N�
 Manter uma matriz de conformidade que liste cada regra normativa, componente responsável (parser, validador semântico, leitor binário, empacotador ou runtime), estado e teste associado. A seção de limitações de `FORMAT.md` deve continuar explícita até que os itens sejam de fato implementados.
 
 ## 7. Prioridade média — consistência de UV mapping
+
+**Status:** parcialmente resolvido. O validador preserva UVs (sem inversão de V), não limita UVs fora de [0, 1] em `float32`, e exige `uv0`/`uv1` com a mesma contagem de `positions`. Testes adicionados para UVs fora de [0, 1] e para `uv1`. A detecção de inversão dupla em exportador/renderizador segue pendente por não haver runtime no repositório.
 
 A convenção atual do G3D v1.0 é origem de imagem no canto superior esquerdo, com +V para baixo. Essa é uma regra normativa do formato, não uma opção que cada arquivo escolhe.
 

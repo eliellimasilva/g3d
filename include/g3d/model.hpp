@@ -256,14 +256,21 @@ struct Document {
  std::vector<Animation> animations;
  std::vector<Body> bodies;
  std::vector<Node> nodes;
+ struct ExternalSection {
+  std::string name;  // top-level section element, e.g. "mesh"
+  std::string src;   // @src path, relative to the main document
+  std::size_t line{1};
+ };
  std::vector<std::string> external_files;
+ std::vector<ExternalSection> external_sections;
  std::vector<Diagnostic> diagnostics;
  [[nodiscard]] bool valid() const noexcept;
 };
 /// Parse G3D v1.0: structure (root, section order, ids, references) and the semantic
 /// rules that need no bytes — value domains, §17 limits, cross-element arithmetic. This
-/// parser supports a restricted XML subset and does not load external section files or
-/// the pool. A valid parse does not imply the pool or the `.ktx2` payloads conform.
+/// parser supports a restricted XML subset and does not load the pool or `.ktx2` payloads.
+/// External section files are inlined by `load()` and `load_archive()`; `parse()` alone
+/// records their `@src` paths. A valid parse does not imply the pool or payloads conform.
 [[nodiscard]] Document parse(std::string_view xml, std::filesystem::path source_path = {});
 /// Read a document from disk and, when it declares a pool, validate its bytes too;
 /// I/O and byte errors are returned as diagnostics.

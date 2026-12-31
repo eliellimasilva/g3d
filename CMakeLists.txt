@@ -4,7 +4,7 @@ project(G3D VERSION 0.1.0 LANGUAGES CXX)
 option(G3D_BUILD_TOOLS "Build G3D command-line tools" ON)
 option(G3D_BUILD_TESTS "Build G3D tests" ON)
 
-add_library(g3d STATIC src/model.cpp src/validate.cpp src/pool.cpp src/writer.cpp)
+add_library(g3d STATIC src/model.cpp src/validate.cpp src/pool.cpp src/writer.cpp src/archive.cpp)
 add_library(G3D::g3d ALIAS g3d)
 target_include_directories(g3d PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -31,6 +31,20 @@ if(G3D_BUILD_TESTS)
         add_test(NAME g3d-cli-invalid
             COMMAND g3d-tool validate ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/invalid_missing_scene.g3d)
         set_tests_properties(g3d-cli-invalid PROPERTIES WILL_FAIL TRUE)
+        set(G3D_CLI_ARCHIVE "${CMAKE_CURRENT_BINARY_DIR}/cli_valid_pool.g3da")
+        add_test(NAME g3d-cli-pack
+            COMMAND g3d-tool pack ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/valid_pool.g3d
+                    ${G3D_CLI_ARCHIVE} --digest)
+        add_test(NAME g3d-cli-archive-validate
+            COMMAND g3d-tool validate ${G3D_CLI_ARCHIVE})
+        add_test(NAME g3d-cli-archive-inspect
+            COMMAND g3d-tool inspect ${G3D_CLI_ARCHIVE})
+        add_test(NAME g3d-cli-archive-cleanup
+            COMMAND ${CMAKE_COMMAND} -E rm -f ${G3D_CLI_ARCHIVE})
+        set_tests_properties(g3d-cli-pack PROPERTIES FIXTURES_SETUP g3d_cli_archive)
+        set_tests_properties(g3d-cli-archive-validate g3d-cli-archive-inspect
+            PROPERTIES FIXTURES_REQUIRED g3d_cli_archive)
+        set_tests_properties(g3d-cli-archive-cleanup PROPERTIES FIXTURES_CLEANUP g3d_cli_archive)
     endif()
 endif()
 

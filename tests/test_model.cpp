@@ -1,5 +1,7 @@
+#include "g3d/archive.hpp"
 #include "g3d/model.hpp"
 #include "g3d/writer.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -161,6 +163,85 @@ std::vector<uint8_t> small_pool_bytes() {
 
 const char* skin_head =
     R"(<skeletons><skeleton id="rig" nodes="a b"><joint id="a" parent=""/><joint id="b" parent="a"/></skeleton><skin id="sk" skeleton="rig" maxInfluences="4"><bind node="a" mode="linear"/></skin></skeletons>)";
+
+std::uint32_t test_u32(const std::vector<std::uint8_t>& data, std::size_t offset) {
+    return static_cast<std::uint32_t>(data[offset]) |
+           (static_cast<std::uint32_t>(data[offset + 1]) << 8) |
+           (static_cast<std::uint32_t>(data[offset + 2]) << 16) |
+           (static_cast<std::uint32_t>(data[offset + 3]) << 24);
+}
+
+std::uint64_t test_u64(const std::vector<std::uint8_t>& data, std::size_t offset) {
+    std::uint64_t value = 0;
+    for (int i = 7; i >= 0; --i) value = (value << 8) | data[offset + static_cast<std::size_t>(i)];
+    return value;
+}
+
+void test_put_u32(std::vector<std::uint8_t>& data, std::size_t offset, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i)
+        data[offset + static_cast<std::size_t>(i)] =
+            static_cast<std::uint8_t>((value >> (i * 8)) & 0xFF);
+}
+
+void test_put_u64(std::vector<std::uint8_t>& data, std::size_t offset, std::uint64_t value) {
+    for (int i = 0; i < 8; ++i)
+        data[offset + static_cast<std::size_t>(i)] =
+            static_cast<std::uint8_t>((value >> (i * 8)) & 0xFF);
+}
+
+std::size_t find_bytes(const std::vector<std::uint8_t>& data, const std::string& needle) {
+    const auto found = std::search(data.begin(), data.end(),
+                                   reinterpret_cast<const std::uint8_t*>(needle.data()),
+                                   reinterpret_cast<const std::uint8_t*>(needle.data() + needle.size()));
+    return found == data.end() ? std::string::npos : static_cast<std::size_t>(found - data.begin());
+}
+
+std::string write_archive_case(const std::string& name, const std::vector<std::uint8_t>& bytes) {
+    static const auto dir = [] {
+        const auto path = std::filesystem::temp_directory_path() / "g3d-archive-test-fixtures";
+        std::filesystem::create_directories(path);
+        return path;
+    }();
+    const auto path = dir / (name + ".g3da");
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!bytes.empty())
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    return path.string();
+}
+
+bool archive_rejects(const std::vector<std::uint8_t>& bytes, const std::string& needle) {
+    const auto path = write_archive_case("reject", bytes);
+    const auto archive = g3d::read_archive(path);
+    if (archive.valid()) {
+        std::printf("    unexpectedly accepted archive fixture (wanted '%s')\n", needle.c_str());
+        return false;
+    }
+    for (const auto& d : archive.diagnostics)
+        if (d.message.find(needle) != std::string::npos) return true;
+    std::printf("    archive diagnostics did not contain '%s':\n", needle.c_str());
+    for (const auto& d : archive.diagnostics) std::printf("      %s\n", d.message.c_str());
+    return false;
+}
+
+bool document_has(const g3d::Document& doc, const std::string& needle) {
+    for (const auto& d : doc.diagnostics)
+        if (d.message.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+bool invalid_pack(const std::vector<g3d::ArchiveFile>& files, const std::string& main_xml,
+                  const std::string& needle) {
+    const auto packed = g3d::pack_archive(files, main_xml);
+    if (packed.valid()) {
+        std::printf("    pack_archive unexpectedly accepted fixture (wanted '%s')\n", needle.c_str());
+        return false;
+    }
+    for (const auto& d : packed.diagnostics)
+        if (d.message.find(needle) != std::string::npos) return true;
+    std::printf("    pack diagnostics did not contain '%s':\n", needle.c_str());
+    for (const auto& d : packed.diagnostics) std::printf("      %s\n", d.message.c_str());
+    return false;
+}
 } // namespace
 
 int main() {
@@ -214,6 +295,12 @@ int main() {
                 "a duplicate attribute is malformed XML");
     require(rejects(R"(<g3d version="1.0"><scene><node id="root"></scene></g3d>)"),
                 "mismatched closing tags are malformed XML");
+    require(rejects(R"(<g3d version="1.0"><scene><node id="root"><![CDATA[x]]></node></scene></g3d>)"),
+                "CDATA sections are prohibited");
+    require(rejects(R"(<?xml-stylesheet type="text/xsl" href="x"?><g3d version="1.0"><scene><node id="root"/></scene></g3d>)"),
+                "processing instructions other than the XML declaration are prohibited");
+    require(rejects(R"(<g3d version="1.0"><scene><node id="root"/></scene></g3d><g3d version="1.0"><scene><node id="root2"/></scene></g3d>)"),
+                "multiple root elements are prohibited");
     require(rejects(R"(<!DOCTYPE g3d [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><g3d version="1.0"><scene><node id="root"/></scene></g3d>)"),
                 "DOCTYPE and external entities are prohibited");
     require(rejects(R"(<g3d version="1.0"><metadata><title>&xxe;</title></metadata><scene><node id="root"/></scene></g3d>)"),
@@ -362,6 +449,15 @@ int main() {
                                   <primitive id="p2" geometry="g2" material="m"/>)")), "positions.count must be at least 3");
     require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3">0 0 0 1 0 0 0 1 0</positions><normals count="4">0 1 0 0 1 0 0 1 0 0 1 0</normals><indices count="3">0 1 2</indices></geometry>
                                   <primitive id="p2" geometry="g2" material="m"/>)")), "every vertex stream shares positions.count");
+    require(accepts(geometry_doc(R"(<geometry id="g2"><positions count="3">0 0 0 1 0 0 0 1 0</positions><uv0 count="3">1.5 -0.25 2 0.5 -1 3</uv0><indices count="3">0 1 2</indices></geometry>
+                                  <primitive id="p2" geometry="g2" material="m"/>)")),
+                "float32 UVs outside [0, 1] are preserved and not clamped (FORMAT.md §7, §10)");
+    require(accepts(geometry_doc(R"(<geometry id="g2"><positions count="3">0 0 0 1 0 0 0 1 0</positions><uv0 count="3">0 0 1 0 0 1</uv0><uv1 count="3">0.25 0.25 0.5 0.5 0.75 0.75</uv1><indices count="3">0 1 2</indices></geometry>
+                                  <primitive id="p2" geometry="g2" material="m"/>)")),
+                "uv1 is an independent texture coordinate set with its own count");
+    require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3">0 0 0 1 0 0 0 1 0</positions><uv0 count="2">0 0 1 0</uv0><indices count="3">0 1 2</indices></geometry>
+                                  <primitive id="p2" geometry="g2" material="m"/>)")),
+                "uv0.count must equal positions.count");
     require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3">0 0 0 1 0 0 0 1 0</positions><indices count="4">0 1 2 3</indices></geometry>
                                   <primitive id="p2" geometry="g2" material="m"/>)")), "indices.count must be a multiple of 3");
     require(rejects(geometry_doc(R"(<geometry id="g2"><positions count="3" componentType="float64">0 0 0 1 0 0 0 1 0</positions><indices count="3">0 1 2</indices></geometry>
@@ -979,6 +1075,299 @@ int main() {
                 "write_document rejects a pool src mismatch");
         require(!std::filesystem::exists(dir / "mismatch.g3d"), "a rejected document is not written");
         std::filesystem::remove_all(dir, ec);
+    }
+
+    // ---- G3D Archive (.g3da) ----------------------------------------------------------
+    {
+        std::vector<g3d::ArchiveFile> files = {
+            {"pool.bin", g3d::ArchiveKind::bin, std::vector<std::uint8_t>(17, 0x5A)},
+            {"textures/albedo.ktx2", g3d::ArchiveKind::ktx2, {1, 2, 3, 4}},
+            {"model.g3d", g3d::ArchiveKind::xml, {'<'}},
+            {"notes.txt", g3d::ArchiveKind::other, {}},
+        };
+        const auto packed = g3d::pack_archive(files, "model.g3d");
+        require(packed.valid(), "pack_archive accepts valid entries");
+        require(packed.entries.size() == 4, "pack_archive emits every entry");
+        require(packed.entries.size() == 4 &&
+                    packed.entries[0].name == "model.g3d" && packed.entries[1].name == "notes.txt" &&
+                    packed.entries[2].name == "pool.bin" &&
+                    packed.entries[3].name == "textures/albedo.ktx2" &&
+                    packed.main_xml_entry == 0,
+                "pack_archive sorts entries by byte-wise name and records the main XML index");
+        require(packed.bytes.size() >= 64 && std::memcmp(packed.bytes.data(), "G3DA", 4) == 0 &&
+                    packed.bytes[4] == 1 && packed.bytes[5] == 64 && test_u32(packed.bytes, 8) == 4 &&
+                    test_u32(packed.bytes, 12) == 0 && packed.bytes[48] == 0 &&
+                    test_u64(packed.bytes, 52) == 0,
+                "pack_archive writes the 64-byte G3DA header and no digest by default");
+        require(packed.bytes.size() % 8 == 0, "archive file ends at an 8-byte boundary");
+        if (packed.entries.size() == 4) {
+            require(packed.entries[0].alignment == 16 && packed.entries[0].file_offset % 16 == 0 &&
+                        packed.entries[1].alignment == 16 && packed.entries[1].file_offset % 16 == 0 &&
+                        packed.entries[2].alignment == 4096 && packed.entries[2].file_offset % 4096 == 0 &&
+                        packed.entries[3].alignment == 256 && packed.entries[3].file_offset % 256 == 0,
+                    "pack_archive applies XML/KTX2/bin/other alignments");
+        }
+        auto reversed = files;
+        std::reverse(reversed.begin(), reversed.end());
+        const auto repacked = g3d::pack_archive(reversed, "model.g3d");
+        require(repacked.valid() && repacked.bytes == packed.bytes,
+                "pack_archive output is deterministic regardless of input order");
+
+        const auto path = write_archive_case("valid", packed.bytes);
+        const auto archive = g3d::read_archive(path);
+        require(archive.valid(), "read_archive accepts a valid archive");
+        if (!archive.valid())
+            for (const auto& d : archive.diagnostics) std::printf("    %s\n", d.message.c_str());
+        require(archive.entries.size() == 4 && archive.main_xml_entry == 0 && !archive.has_digest,
+                "read_archive restores the sorted entry table and main XML index");
+        const auto* pool_entry = archive.find("pool.bin");
+        const auto* xml_entry = archive.find("model.g3d");
+        require(pool_entry && pool_entry->bytes == files[0].bytes && pool_entry->kind == g3d::ArchiveKind::bin &&
+                    pool_entry->alignment == 4096 && pool_entry->stored_length == 17,
+                "read_archive returns entry bytes and placement metadata");
+        require(xml_entry && xml_entry->bytes == files[2].bytes && archive.find("missing") == nullptr,
+                "read_archive lookup resolves exact entry names");
+    }
+    {
+        g3d::ArchiveFile file;
+        file.name = "a.xml";
+        file.kind = g3d::ArchiveKind::xml;
+        file.bytes = {'x'};
+        const auto packed = g3d::pack_archive({file}, "a.xml", true);
+        require(packed.valid() && packed.has_digest, "pack_archive writes an optional SHA-256 digest");
+        require(packed.bytes.size() == 152 && (packed.bytes[6] & 2) != 0 && packed.bytes[48] == 1 &&
+                    test_u64(packed.bytes, 52) == 118 && test_u64(packed.bytes, 40) == 150,
+                "digest flag, kind, offset and payloadEnd follow BINARY.md §9.2");
+        const auto path = write_archive_case("digest", packed.bytes);
+        const auto archive = g3d::read_archive(path);
+        require(archive.valid() && archive.has_digest, "read_archive verifies a valid SHA-256 digest");
+        auto tampered = packed.bytes;
+        tampered[static_cast<std::size_t>(test_u64(tampered, 52))] ^= 1;
+        require(archive_rejects(tampered, "SHA-256"), "read_archive rejects a modified content digest");
+    }
+    {
+        g3d::ArchiveFile item;
+        item.name = "a.txt";
+        item.kind = g3d::ArchiveKind::other;
+        item.bytes = {1};
+        auto with_name = [&](std::string name) {
+            item.name = std::move(name);
+            return std::vector<g3d::ArchiveFile>{item};
+        };
+        require(invalid_pack(with_name(""), "", "invalid"), "pack_archive rejects an empty entry name");
+        require(invalid_pack(with_name("a\\b"), "", "invalid"), "pack_archive rejects a backslash name");
+        require(invalid_pack(with_name("../a"), "", "invalid"), "pack_archive rejects a '..' name");
+        require(invalid_pack(with_name("/abs"), "", "invalid"), "pack_archive rejects an absolute name");
+        require(invalid_pack(with_name("http://x"), "", "invalid"), "pack_archive rejects a URL/drive name");
+        require(invalid_pack(with_name(std::string(1025, 'a')), "", "1024"),
+                "pack_archive rejects a name longer than 1024 bytes");
+        require(invalid_pack(with_name(std::string("a\0b", 3)), "", "UTF-8"),
+                "pack_archive rejects a NUL in an entry name");
+        require(invalid_pack(with_name("\xFF"), "", "UTF-8"),
+                "pack_archive rejects invalid UTF-8 in an entry name");
+        auto duplicate = with_name("same.txt");
+        duplicate.push_back(duplicate.front());
+        require(invalid_pack(duplicate, "", "duplicate"), "pack_archive rejects duplicate entry names");
+        require(invalid_pack(with_name("a.txt"), "missing.g3d", "not in the archive"),
+                "pack_archive requires the main XML entry to exist");
+        g3d::ArchiveFile wrong_main{"main.txt", g3d::ArchiveKind::other, {1}};
+        require(invalid_pack({wrong_main}, "main.txt", "kind xml"),
+                "pack_archive requires the main XML entry to have kind xml");
+        g3d::ArchiveFile bad_kind{"bad.txt", static_cast<g3d::ArchiveKind>(9), {1}};
+        require(invalid_pack({bad_kind}, "", "invalid archive entry kind"),
+                "pack_archive rejects an unknown entry kind");
+        std::vector<g3d::ArchiveFile> too_many(65537);
+        require(invalid_pack(too_many, "", "65536"), "pack_archive enforces the 65536-entry limit");
+        std::vector<g3d::ArchiveFile> too_large_table(8000);
+        for (int i = 0; i < 8000; ++i) {
+            char suffix[16];
+            std::snprintf(suffix, sizeof(suffix), "%04d", i);
+            too_large_table[static_cast<std::size_t>(i)].name = std::string(1020, 'a') + suffix;
+        }
+        require(invalid_pack(too_large_table, "", "8 MiB"),
+                "pack_archive enforces the 8 MiB header-plus-table limit");
+    }
+    {
+        g3d::ArchiveFile xml_file{"main.g3d", g3d::ArchiveKind::xml, {'a', 'b', 'c'}};
+        g3d::ArchiveFile bin_file{"pool.bin", g3d::ArchiveKind::bin, {7, 7, 7, 7, 7, 7, 7, 7}};
+        const auto packed = g3d::pack_archive({xml_file, bin_file}, "main.g3d");
+        require(packed.valid(), "archive tamper fixture packs");
+        require(archive_rejects(std::vector<std::uint8_t>(packed.bytes.begin(), packed.bytes.begin() + 8),
+                                "minimum is 64"), "read_archive rejects a short file");
+        auto truncated = packed.bytes;
+        truncated.pop_back();
+        require(archive_rejects(truncated, "multiple of 8"), "read_archive rejects a non-8-byte-aligned file");
+        auto bad_magic = packed.bytes;
+        bad_magic[0] = 'X';
+        require(archive_rejects(bad_magic, "magic"), "read_archive rejects a bad magic");
+        auto bad_version = packed.bytes;
+        bad_version[4] = 2;
+        require(archive_rejects(bad_version, "formatVersion"), "read_archive rejects an unknown formatVersion");
+        auto bad_header_crc = packed.bytes;
+        bad_header_crc[60] ^= 1;
+        require(archive_rejects(bad_header_crc, "headerCRC32"), "read_archive verifies headerCRC32");
+        auto bad_flags = packed.bytes;
+        bad_flags[6] |= 1;
+        require(archive_rejects(bad_flags, "flags"), "read_archive rejects the reserved compression flag");
+        auto bad_entry_crc = packed.bytes;
+        bad_entry_crc[static_cast<std::size_t>(packed.entries[0].file_offset)] ^= 0x80;
+        require(archive_rejects(bad_entry_crc, "CRC32 mismatch"), "read_archive verifies per-entry CRC32");
+        const auto table_offset = test_u64(packed.bytes, 24);
+        auto bad_alignment = packed.bytes;
+        test_put_u32(bad_alignment, static_cast<std::size_t>(table_offset + 32), 8);
+        require(archive_rejects(bad_alignment, "invalid alignment"),
+                "read_archive rejects an entry with insufficient alignment");
+        auto long_name = packed.bytes;
+        long_name[static_cast<std::size_t>(table_offset + 4)] = 0x01;
+        long_name[static_cast<std::size_t>(table_offset + 5)] = 0x04;
+        require(archive_rejects(long_name, "1024"),
+                "read_archive enforces the 1024-byte entry name limit");
+        auto oversized_entry = packed.bytes;
+        test_put_u64(oversized_entry, static_cast<std::size_t>(table_offset + 16), 0x100000000ull);
+        test_put_u64(oversized_entry, static_cast<std::size_t>(table_offset + 24), 0x100000000ull);
+        require(archive_rejects(oversized_entry, "4 GiB"),
+                "read_archive enforces the 4 GiB - 1 single-entry limit");
+
+        g3d::ArchiveFile one{"safe.bin", g3d::ArchiveKind::other, {0}};
+        const auto one_packed = g3d::pack_archive({one}, "");
+        require(one_packed.valid(), "single-entry tamper fixture packs");
+        auto traversal = one_packed.bytes;
+        const auto name_pos = find_bytes(traversal, "safe.bin");
+        require(name_pos != std::string::npos, "archive name fixture is present");
+        if (name_pos != std::string::npos) {
+            traversal[name_pos] = '/';
+            require(archive_rejects(traversal, "path policy"),
+                    "read_archive rejects an absolute/traversal entry name");
+        }
+
+        g3d::ArchiveFile lower{"a.txt", g3d::ArchiveKind::other, {}};
+        g3d::ArchiveFile upper{"b.txt", g3d::ArchiveKind::other, {}};
+        const auto two_packed = g3d::pack_archive({lower, upper}, "");
+        require(two_packed.valid(), "two-name tamper fixture packs");
+        auto unsorted = two_packed.bytes;
+        const auto upper_pos = find_bytes(unsorted, "b.txt");
+        require(upper_pos != std::string::npos, "archive second name fixture is present");
+        if (upper_pos != std::string::npos) {
+            const char replacement[] = "a.txt";
+            std::copy(replacement, replacement + 5, unsorted.begin() + static_cast<std::ptrdiff_t>(upper_pos));
+            require(archive_rejects(unsorted, "sorted"), "read_archive rejects unsorted/duplicate names");
+        }
+
+        g3d::ArchiveFile first{"a.txt", g3d::ArchiveKind::other, {1, 2, 3, 4, 5, 6, 7, 8}};
+        g3d::ArchiveFile second{"b.txt", g3d::ArchiveKind::other, {1, 2, 3, 4, 5, 6, 7, 8}};
+        const auto overlap_packed = g3d::pack_archive({first, second}, "");
+        require(overlap_packed.valid(), "overlap tamper fixture packs");
+        auto overlap = overlap_packed.bytes;
+        const auto overlap_table = test_u64(overlap, 24);
+        const auto first_offset = test_u64(overlap, static_cast<std::size_t>(overlap_table + 8));
+        test_put_u64(overlap, static_cast<std::size_t>(overlap_table + 48 + 8), first_offset);
+        require(archive_rejects(overlap, "overlap"), "read_archive rejects overlapping entries");
+
+        g3d::ArchiveFile padded{"p.txt", g3d::ArchiveKind::other, {1, 2}};
+        const auto padded_pack = g3d::pack_archive({padded}, "");
+        require(padded_pack.valid(), "padding tamper fixture packs");
+        const auto payload_end = test_u64(padded_pack.bytes, 40);
+        require(payload_end < padded_pack.bytes.size(), "padding fixture has trailing pad bytes");
+        if (payload_end < padded_pack.bytes.size()) {
+            auto bad_padding = padded_pack.bytes;
+            bad_padding[static_cast<std::size_t>(payload_end)] = 1;
+            require(archive_rejects(bad_padding, "padding"),
+                    "read_archive rejects non-zero trailing padding");
+        }
+    }
+    {
+        auto as_bytes = [](const std::string& text) {
+            return std::vector<std::uint8_t>(text.begin(), text.end());
+        };
+        const std::string archive_xml =
+            pool_doc("pool.bin", 80, small_buffer, small_views, small_geometry);
+        const std::vector<g3d::ArchiveFile> good_files = {
+            {"model.g3d", g3d::ArchiveKind::xml, as_bytes(archive_xml)},
+            {"pool.bin", g3d::ArchiveKind::bin, small_pool_bytes()},
+        };
+        const auto packed = g3d::pack_archive(good_files, "model.g3d", true);
+        require(packed.valid(), "embedded-document archive fixture packs");
+        const auto path = write_archive_case("document", packed.bytes);
+        const auto loaded = g3d::load_archive(path);
+        require(loaded.valid() && loaded.pool.present && loaded.pool.src == "pool.bin",
+                "load_archive validates the embedded document and pool bytes");
+        if (!loaded.valid())
+            for (const auto& d : loaded.diagnostics) std::printf("    load_archive: %s\n", d.message.c_str());
+
+        auto short_pool = good_files;
+        short_pool[1].bytes.pop_back();
+        const auto short_packed = g3d::pack_archive(short_pool, "model.g3d");
+        require(short_packed.valid(), "short-pool archive fixture packs");
+        const auto short_doc = g3d::load_archive(write_archive_case("short_pool", short_packed.bytes));
+        require(!short_doc.valid() && document_has(short_doc, "79 bytes"),
+                "load_archive rejects an embedded pool shorter than pool/@byteLength");
+
+        const auto missing_packed = g3d::pack_archive({good_files[0]}, "model.g3d");
+        require(missing_packed.valid(), "missing-pool archive fixture packs");
+        const auto missing_doc = g3d::load_archive(write_archive_case("missing_pool", missing_packed.bytes));
+        require(!missing_doc.valid() && document_has(missing_doc, "no archive entry"),
+                "load_archive rejects a pool reference with no archive entry");
+
+        const std::string wrong_xml =
+            pool_doc("character.bin", 80, small_buffer, small_views, small_geometry);
+        const auto wrong_packed = g3d::pack_archive(
+            {{"model.g3d", g3d::ArchiveKind::xml, as_bytes(wrong_xml)},
+             {"character.bin", g3d::ArchiveKind::bin, small_pool_bytes()}},
+            "model.g3d");
+        require(wrong_packed.valid(), "wrong-pool-name archive fixture packs");
+        const auto wrong_doc = g3d::load_archive(write_archive_case("wrong_pool_name", wrong_packed.bytes));
+        require(!wrong_doc.valid() && document_has(wrong_doc, "must be named pool.bin"),
+                "load_archive requires the canonical pool.bin pool entry");
+
+        const auto ascii_packed = g3d::pack_archive(
+            {{"model.g3d", g3d::ArchiveKind::xml, as_bytes(good)}}, "model.g3d");
+        require(ascii_packed.valid(), "ASCII/no-pool archive fixture packs");
+        const auto ascii_doc = g3d::load_archive(write_archive_case("ascii", ascii_packed.bytes));
+        require(!ascii_doc.valid() && document_has(ascii_doc, "must declare a <pool>") &&
+                    document_has(ascii_doc, "ASCII array"),
+                "load_archive rejects authoring-only ASCII geometry and a missing pool");
+
+        const std::string relative_xml =
+            make_doc(R"(<assets><asset id="t" type="texture" src="/private/app/t.ktx2" relativePath="false"/></assets>)");
+        const auto relative_packed = g3d::pack_archive(
+            {{"model.g3d", g3d::ArchiveKind::xml, as_bytes(relative_xml)}}, "model.g3d");
+        require(relative_packed.valid(), "relativePath=false archive fixture packs");
+        const auto relative_doc = g3d::load_archive(write_archive_case("relative_path", relative_packed.bytes));
+        require(!relative_doc.valid() && document_has(relative_doc, "relativePath=\"false\""),
+                "load_archive rejects relativePath=false assets");
+
+        const std::string asset_xml =
+            pool_doc("pool.bin", 80, small_buffer, small_views, small_geometry, variant_set);
+        const auto asset_packed = g3d::pack_archive(
+            {{"model.g3d", g3d::ArchiveKind::xml, as_bytes(asset_xml)},
+             {"pool.bin", g3d::ArchiveKind::bin, small_pool_bytes()}},
+            "model.g3d");
+        require(asset_packed.valid(), "missing-asset archive fixture packs");
+        const auto asset_doc = g3d::load_archive(write_archive_case("missing_asset", asset_packed.bytes));
+        require(!asset_doc.valid() && document_has(asset_doc, "a.ktx2") &&
+                    document_has(asset_doc, "no archive entry"),
+                "load_archive rejects an asset reference with no archive entry");
+
+        const auto wrong_kind_packed = g3d::pack_archive(
+            {{"model.g3d", g3d::ArchiveKind::xml, as_bytes(archive_xml)},
+             {"pool.bin", g3d::ArchiveKind::ktx2, small_pool_bytes()}},
+            "model.g3d");
+        require(wrong_kind_packed.valid(), "wrong-pool-kind archive fixture packs");
+        const auto wrong_kind_doc =
+            g3d::load_archive(write_archive_case("wrong_pool_kind", wrong_kind_packed.bytes));
+        require(!wrong_kind_doc.valid() && document_has(wrong_kind_doc, "kind bin"),
+                "load_archive requires pool.bin to use archive kind bin");
+
+        const auto no_main_packed = g3d::pack_archive(good_files, "");
+        require(no_main_packed.valid() && no_main_packed.main_xml_entry == g3d::kNoMainXml,
+                "pack_archive allows an archive without a main XML entry");
+        const auto no_main_path = write_archive_case("no_main", no_main_packed.bytes);
+        const auto no_main_archive = g3d::read_archive(no_main_path);
+        require(no_main_archive.valid() && no_main_archive.main_xml_entry == g3d::kNoMainXml,
+                "read_archive accepts a container without a main XML entry");
+        const auto no_main_doc = g3d::load_archive(no_main_path);
+        require(!no_main_doc.valid() && document_has(no_main_doc, "no main XML"),
+                "load_archive requires a main XML entry in the document");
     }
 
     // ---- repository samples -----------------------------------------------------------

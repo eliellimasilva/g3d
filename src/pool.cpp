@@ -648,47 +648,14 @@ void check_padding(Document& doc, const std::vector<uint8_t>& data,
 
 } // namespace
 
-void validate_pool_bytes(Document& doc) {
-    if (!doc.pool.present) return;
-    if (doc.pool.byte_length < 0 || doc.pool.src.empty()) return;
-
-    std::string reason;
-    if (!safe_relative_path(doc.pool.src, reason)) {
-        report(doc, doc.pool.line, "<pool> src '" + doc.pool.src +
-                                       "' violates the path policy: " + reason + " (FORMAT.md §5)");
-        return;
-    }
-    const auto pool_path = doc.source_path.parent_path() / doc.pool.src;
-    std::error_code error;
-    const auto actual_size = std::filesystem::file_size(pool_path, error);
-    if (error) {
-        report(doc, doc.pool.line, "cannot open pool file '" + pool_path.string() + "': " + error.message());
-        return;
-    }
+void validate_pool_data(Document& doc, const std::vector<uint8_t>& data) {
+    if (!doc.pool.present || doc.pool.byte_length < 0) return;
     const auto expected = static_cast<uint64_t>(doc.pool.byte_length);
-    if (static_cast<uint64_t>(actual_size) != expected) {
-        report(doc, doc.pool.line, "pool file '" + pool_path.string() + "' is " +
-                                       std::to_string(actual_size) + " bytes but pool/@byteLength is " +
+    if (data.size() != expected) {
+        report(doc, doc.pool.line, "pool is " + std::to_string(data.size()) +
+                                       " bytes but pool/@byteLength is " +
                                        std::to_string(expected) + " (BINARY.md §2)");
         return;
-    }
-    if (expected > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
-        report(doc, doc.pool.line, "pool length does not fit this reader's address space (BINARY.md §3)");
-        return;
-    }
-    std::ifstream file(pool_path, std::ios::binary);
-    if (!file) {
-        report(doc, doc.pool.line, "cannot open pool file '" + pool_path.string() + "'");
-        return;
-    }
-    std::vector<uint8_t> data(static_cast<std::size_t>(expected));
-    if (expected > 0) {
-        file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(expected));
-        if (!file || static_cast<uint64_t>(file.gcount()) != expected) {
-            report(doc, doc.pool.line, "cannot read all " + std::to_string(expected) +
-                                           " bytes from pool file '" + pool_path.string() + "'");
-            return;
-        }
     }
 
     for (const auto& buffer : doc.buffers) {
@@ -744,8 +711,130 @@ void validate_pool_bytes(Document& doc) {
                 collect_ref(doc, static_cast<uint64_t>(data.size()), sampler.output, refs);
         }
     }
+    auto property_components = [&](const Animation& animation, const Sampler& sampler) -> long long {
+        long long expected = -1;
+        bool first = true;
+        for (const auto& channel : animation.channels) {
+            if (channel.sampler != sampler.id) continue;
+            long long comp = 0;
+            if (channel.property == "translation" || channel.property == "scale") comp = 3;
+            else if (channel.property == "rotation") comp = 4;
+            else if (channel.property == "morphWeights") {
+                const auto found = std::find_if(doc.primitives.begin(), doc.primitives.end(),
+                                                [&](const Primitive& p) { return p.id == channel.target; });
+                if (found != doc.primitives.end()) {
+                    const auto* geometry = find_geometry(doc, found->geometry);
+                    if (geometry && geometry->has_morph) comp = geometry->morph_count;
+                }
+                if (comp <= 0) comp = -1;
+            }
+            if (comp <= 0) continue;
+            if (first) { expected = comp; first = false; }
+            else if (expected != comp) { expected = -2; break; }
+        }
+        return expected;
+    };
+
+    for (const auto& animation : doc.animations) {
+        const std::string aowner = "animation id=\"" + animation.id + "\"";
+        for (const auto& sampler : animation.samplers) {
+            const std::string of = "sampler id=\"" + sampler.id + "\"";
+            if (sampler.has_input && !sampler.input.view.empty()) {
+                Located located;
+                if (locate(doc, static_cast<uint64_t>(data.size()), sampler.input, of, 1, located, true)) {
+                    double previous = -1;
+                    bool have_previous = false;
+                    for (uint64_t i = 0; i < located.count; ++i) {
+                        const uint64_t address = element_address(located, i);
+                        const double t = read_f32(data, address);
+                        if (!std::isfinite(t)) {
+                            report(doc, sampler.input.line, "input[" + std::to_string(i) + "] of " + of + " is not finite");
+                            break;
+                        }
+                        if (t < 0 || (animation.has_duration && t > animation.duration)) {
+                            report(doc, sampler.input.line, "input[" + std::to_string(i) + "] of " + of +
+                                                             " is outside [0, duration]");
+                            break;
+                        }
+                        if (have_previous && !(t > previous)) {
+                            report(doc, sampler.input.line, "input[" + std::to_string(i) + "] of " + of +
+                                                             " is not strictly increasing");
+                            break;
+                        }
+                        previous = t;
+                        have_previous = true;
+                    }
+                }
+            }
+            if (sampler.has_output && !sampler.output.view.empty()) {
+                const long long comp = property_components(animation, sampler);
+                if (comp > 0) {
+                    Located located;
+                    if (locate(doc, static_cast<uint64_t>(data.size()), sampler.output, of, static_cast<int>(comp), located, true)) {
+                        for (uint64_t i = 0; i < located.count; ++i) {
+                            const uint64_t address = element_address(located, i);
+                            for (int c = 0; c < comp; ++c) {
+                                if (!std::isfinite(read_f32(data, address + static_cast<uint64_t>(c) * located.comp_size))) {
+                                    report(doc, sampler.output.line, "output[" + std::to_string(i) + "] of " + of +
+                                                                     " contains a non-finite value");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (const auto& primitive : doc.primitives) check_joint_range(doc, data, doc, primitive);
     check_padding(doc, data, refs);
+}
+
+void validate_pool_bytes(Document& doc) {
+    if (!doc.pool.present) return;
+    if (doc.pool.byte_length < 0 || doc.pool.src.empty()) return;
+
+    std::string reason;
+    if (!safe_relative_path(doc.pool.src, reason)) {
+        report(doc, doc.pool.line, "<pool> src '" + doc.pool.src +
+                                       "' violates the path policy: " + reason + " (FORMAT.md §5)");
+        return;
+    }
+    const auto pool_path = doc.source_path.parent_path() / doc.pool.src;
+    std::error_code error;
+    const auto actual_size = std::filesystem::file_size(pool_path, error);
+    if (error) {
+        report(doc, doc.pool.line, "cannot open pool file '" + pool_path.string() + "': " + error.message());
+        return;
+    }
+    const auto expected = static_cast<uint64_t>(doc.pool.byte_length);
+    if (static_cast<uint64_t>(actual_size) != expected) {
+        report(doc, doc.pool.line, "pool file '" + pool_path.string() + "' is " +
+                                       std::to_string(actual_size) + " bytes but pool/@byteLength is " +
+                                       std::to_string(expected) + " (BINARY.md §2)");
+        return;
+    }
+    if (expected > static_cast<uint64_t>(std::numeric_limits<std::size_t>::max())) {
+        report(doc, doc.pool.line, "pool length does not fit this reader's address space (BINARY.md §3)");
+        return;
+    }
+    std::ifstream file(pool_path, std::ios::binary);
+    if (!file) {
+        report(doc, doc.pool.line, "cannot open pool file '" + pool_path.string() + "'");
+        return;
+    }
+    std::vector<uint8_t> data(static_cast<std::size_t>(expected));
+    if (expected > 0) {
+        file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(expected));
+        if (!file || static_cast<uint64_t>(file.gcount()) != expected) {
+            report(doc, doc.pool.line, "cannot read all " + std::to_string(expected) +
+                                           " bytes from pool file '" + pool_path.string() + "'");
+            return;
+        }
+    }
+
+    validate_pool_data(doc, data);
 }
 
 } // namespace g3d

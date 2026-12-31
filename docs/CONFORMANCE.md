@@ -19,9 +19,10 @@ not a conformance verdict (`FORMAT.md` §19).
 | n/a | runtime/applicability note; not verifiable offline |
 
 Components: **parser** (`src/model.cpp`), **validator** (`src/validate.cpp`),
-**pool reader** (`src/pool.cpp`, called by `load()`), **pool writer/packer**
-(`src/writer.cpp`), **KTX2 reader/encoder** (not implemented), **archive** (`.g3da`
-reader/writer, not implemented), **converter** (not implemented; decisions in
+**pool reader** (`src/pool.cpp`, called by `load()` and `load_archive()`), **pool
+writer/packer** (`src/writer.cpp`), **KTX2 reader/encoder** (not implemented),
+**archive** (`src/archive.cpp` and `include/g3d/archive.hpp`, `.g3da` reader/packer and
+embedded-document loader), **converter** (not implemented; decisions in
 `docs/GLTF_TO_G3D.md`), **runtime** (not implemented).
 
 ## FORMAT.md rules
@@ -43,9 +44,9 @@ reader/writer, not implemented), **converter** (not implemented; decisions in
 | §4 | every reference resolves per §2 table | parser/validator | implemented | unresolved primitive/node/camera/light/skeleton/skin/buffer/view/sampler/target and others |
 | §4 | same id may be reused across categories | parser | implemented | `body` geometry/primitive/material/node |
 | §4 | `skeleton/@nodes` names joints, each joint matches a scene node | parser/validator | implemented | joint→node and node-only `@nodes` tests |
-| §5 | section is inline or `src`, never both; external section has no recursion | parser | pending | `@src` recorded only; no file loading |
+| §5 | section is inline or `src`, never both; external section has no recursion | parser + loader | implemented | path policy, empty-section enforcement, recursion check and inlining in `load()`/`load_archive()` |
 | §5 | relative path policy: no absolute, URL, drive, backslash, `..` or escape | parser | implemented | applied to asset/pool/license/section `src`; `relativePath=false` exempt; files not opened |
-| §5 | `asset/@relativePath=false` not allowed in `.g3da` | archive | pending | — |
+| §5 | `asset/@relativePath=false` not allowed in `.g3da` | archive | implemented | `load_archive()` rejects it; unit fixture with application-private asset |
 | §6 | numeric spelling (dot decimal, no `+`/NaN/Inf), finite values | parser/validator | implemented | `number_text`, `+3`, comma, text arrays |
 | §6 | transforms: translation/rotation/scale arity, normalized quaternion, non-zero scale | validator | implemented | node transform tests |
 | §6 | image origin top-left +V down; exporter/runtime conversion, no double flip | runtime | pending | fixture pending (missing asymmetric-UV sample) |
@@ -75,14 +76,14 @@ reader/writer, not implemented), **converter** (not implemented; decisions in
 | §12 | slot UV transform attribute domains | validator | pending | not validated |
 | §13 | camera/light type domains, required/exclusive fields, cone and range rules | validator | implemented | camera/light tests |
 | §14 | animation duration, sampler input/output counts, property/interpolation domains, unique (target, property) | validator | implemented | animation tests |
-| §14 | input strictly increasing/non-negative/≤ duration; output components per property | validator | pending | only count equality checked |
+| §14 | input strictly increasing/non-negative/≤ duration; output components per property | pool reader | partial | input monotonicity and finiteness checked for pool-backed streams; output component count derived from channels |
 | §14 | `channel/@target` resolves node or primitive; morphWeights requires morph geometry | parser/validator | implemented | target reference + morph channel tests |
 | §15 | body/shape domains, positive shape parameters, compound shapes, `staticTriangleMesh` static-only, no local scale | validator | implemented | collision tests |
 | §16 | exactly one scene root, containment nesting, ≤1 camera per node, node transform rules | validator | implemented | scene tests |
 | §17 | document 8 MiB and depth 64 ceilings | parser | implemented | `load()` checks size before reading; depth aborts before allocating deeper frames |
 | §17 | count ceilings: positions/indices, geometries, primitives, nodes, joints, textures, set members, morph targets, maxInfluences | validator | implemented | limit tests |
-| §17 | archive ceiling constants | archive | pending | no `.g3da` code yet |
-| §18 | no network fetch, no script/library execution, no unchecked allocation | parser | partial | DOCTYPE/DTD blocked, unknown entities unresolved, size/depth checked; pool/KTX2/archive readers pending |
+| §17 | archive ceiling constants | archive | implemented | packer enforces 65 536 entries, 1024-byte names, ≤ 4 GiB − 1 entries and 8 MiB header+table; reader enforces the same limits before allocating entry state |
+| §18 | no network fetch, no script/library execution, no unchecked allocation | parser/archive | partial | DOCTYPE/DTD blocked, unknown entities unresolved, size/depth checked; archive checks header/table bounds and limits before allocating; pool reads exact declared size; KTX2 reader pending |
 | §19 | reference implementation coverage boundary kept explicit | docs | implemented | this matrix plus §19 |
 | — | converter mapping contract (outside FORMAT/BINARY rules) | docs | pending | `docs/GLTF_TO_G3D.md` decisions recorded; converter implementation absent |
 
@@ -92,17 +93,17 @@ reader/writer, not implemented), **converter** (not implemented; decisions in
 |---|---|---|---|---|
 | §2 | little-endian; no pool header/magic/index; pool opened only via `pool/@src` | pool reader | implemented | exact-size, missing, truncated and oversized pool fixtures; path resolved from document directory |
 | §3 | absolute offset formula and overflow-checked 64-bit sums | validator/pool reader | implemented | static span/overflow arithmetic plus pool containment and overflow fixtures |
-| §4 | alignment: component boundary, view 4/16, buffer align power-of-two, stride multiple of 4 | validator/pool reader/writer | implemented | static rules implemented; packer promotes buffer align to >=16, aligns views 4/16, zero-fills gaps and reproduces the canonical layout; `.g3da` 4096 alignment remains an archive rule |
+| §4 | alignment: component boundary, view 4/16, buffer align power-of-two, stride multiple of 4 | validator/pool reader/writer | implemented | static rules implemented; packer promotes buffer align to >=16, aligns views 4/16, zero-fills gaps and reproduces the canonical layout; archive uses its own §9.4 alignments |
 | §4 | non-zero padding is an error; misaligned component inside stride is a warning | validator/pool reader | implemented | warning plus zero-padding scan for views, interleaved strides and gaps between views |
 | §5 | `componentType` domain per stream | validator | implemented | type-table tests |
 | §6 | normalized mapping, affine quantization, unsigned-only, `min`/`max` tolerance | validator/pool reader | implemented | box/type checks plus decoded quantized-range, unit-normal and tangent-`w` fixtures |
 | §7 | stream is ASCII xor view, never both/neither; containment formula | validator | implemented | mode and containment tests |
-| §7 | published archive uses pool; ASCII arrays stay authoring-only | archive | pending | — |
-| §8 | canonical file naming (`pool.bin` inside `.g3da`) | archive | pending | — |
-| §9 | `.g3da` header (64 B), CRC32, entry records, sorting, alignment, zero padding, determinism | archive | pending | no reader/writer/packer |
-| §9.6 | safe read order, path-traversal gate, non-overlap, per-entry CRC, content digest | archive | pending | — |
-| §9.7 | archive limits: 65536 entries, 1024-byte names, <4 GiB entries, 8 MiB header+table | archive | pending | — |
-| §10 | pool length/padding and archive integrity mechanisms | pool reader/archive | partial | pool reader enforces exact length and zero padding; writer/packer emits deterministic zero-padded pools and XML-escaping output validated by `parse()`; `.g3da` archive mechanisms pending |
+| §7 | published archive uses pool; ASCII arrays stay authoring-only | archive | implemented | `load_archive()` rejects ASCII streams in geometry, morphs, inverse bind matrices and animation samplers; pool bytes validated via §3–§7 |
+| §8 | canonical file naming (`pool.bin` inside `.g3da`) | archive | implemented | `pack_archive()` stores `pool.bin`; `load_archive()` requires `<pool src="pool.bin">` and kind `bin`; CLI `pack` canonicalizes the embedded `<pool/@src>` |
+| §9 | `.g3da` header (64 B), CRC32, entry records, sorting, alignment, zero padding, determinism | archive | implemented | round-trip, deterministic order, header/record fields, alignment checks, tamper cases and CLI pack/validate/inspect fixture |
+| §9.6 | safe read order, path-traversal gate, non-overlap, per-entry CRC, content digest | archive | implemented | tamper fixtures for short file, magic, version, flags, header CRC, entry CRC, alignment, traversal name, unsorted names, overlap, padding and SHA-256 |
+| §9.7 | archive limits: 65536 entries, 1024-byte names, <4 GiB entries, 8 MiB header+table | archive | implemented | packer rejects over-limit entry count, name length and header+table; reader checks count/name/entry-size/header+table limits before continuing |
+| §10 | pool length/padding and archive integrity mechanisms | pool reader/archive | implemented | pool reader enforces exact length and zero padding; writer/packer emits deterministic zero-padded pools; `.g3da` header CRC32, entry CRC32 and optional SHA-256 validated |
 
 ## Verification commands
 
@@ -112,6 +113,7 @@ reader/writer, not implemented), **converter** (not implemented; decisions in
 | CLI accepts positive pool fixture | `./build/g3d-tool validate tests/fixtures/valid_pool.g3d` |
 | canonical sample reports its absent pool | `./build/g3d-tool validate samples/v1/character.g3d` (expects exit 1 until `character.bin` exists) |
 | CLI rejects negative fixture | `./build/g3d-tool validate tests/fixtures/invalid_missing_scene.g3d` (expects exit 1) |
+| archive pack/validate/inspect | `ctest --test-dir build --output-on-failure` (fixture `g3d-cli-pack`, `g3d-cli-archive-validate`, `g3d-cli-archive-inspect`) |
 | both build types | CI workflow runs Debug and Release |
 
 When a rule changes status, update this matrix in the same change as the implementation

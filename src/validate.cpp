@@ -133,7 +133,12 @@ struct WhenParser {
     bool parse_argument(bool quoted) {
         if (position >= tokens.size()) return false;
         const auto& argument = tokens[position++];
-        if (quoted) return argument.size() > 2 && argument.front() == '"' && argument.back() == '"';
+        if (quoted) {
+            if (argument.size() < 2) return false;
+            const char quote = argument.front();
+            if ((quote != '"' && quote != '\'') || argument.back() != quote) return false;
+            return true;
+        }
         if (argument.empty() || argument.front() == '"') return false;
         return std::all_of(argument.begin(), argument.end(), is_ident_char);
     }

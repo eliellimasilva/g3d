@@ -10,7 +10,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <cstring>
+#include <iostream>
 #include <iterator>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -37,6 +40,8 @@ struct Frame {
     long long text_numbers{0};        // values seen in this element's text, for streams
     bool foreign{false};              // inside an allowed extension subtree
     bool unknown{false};              // unknown element: skip its subtree
+    bool external_src{false};         // top-level section declared via src (must stay empty)
+    bool external_reported{false};    // reported that an external section has children
     std::vector<std::string> namespaces; // xmlns prefixes declared on this element
 };
 
@@ -629,6 +634,14 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
 
             bool this_foreign = false;
             bool this_unknown = false;
+            if (!stack.empty() && stack.back().external_src) {
+                if (!stack.back().external_reported) {
+                    report(doc, line, "section <" + stack.back().name +
+                                "> declared via src must not contain child elements (FORMAT.md §5)");
+                    stack.back().external_reported = true;
+                }
+                this_unknown = true;
+            }
             std::vector<std::string> declared_prefixes;
             for (const auto& [key, value] : tag.attrs) {
                 if (key.rfind("xmlns:", 0) != 0) continue;
@@ -766,6 +779,7 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
             if (std::find(section_src.begin(), section_src.end(), std::string(tag.name)) != section_src.end())
                 if (const auto* src = attr(tag, "src")) {
                     doc.external_files.push_back(*src);
+                    doc.external_sections.push_back({tag.name, *src, line});
                     std::string reason;
                     if (!safe_relative_path(*src, reason))
                         report(doc, line, "<" + tag.name + "> src '" + *src +
@@ -1119,6 +1133,10 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
             Frame frame{tag.name, line, SIZE_MAX};
             frame.foreign = this_foreign;
             frame.unknown = this_unknown;
+            static const std::array<const char*, 10> section_src_names = {"mesh","animations","collisions","materials",
+                                                                          "assets","skeletons","cameras","lights","pool","license"};
+            frame.external_src = (std::find(section_src_names.begin(), section_src_names.end(), tag.name) != section_src_names.end()) &&
+                                 (attr(tag, "src") != nullptr) && tag.name != "pool";
             frame.namespaces = std::move(declared_prefixes);
             if (tag.name == "node" && node_pushed) frame.node_index = doc.nodes.size() - 1;
             if (!tag.self_closing) {
@@ -1168,6 +1186,62 @@ Document parse(std::string_view xml, std::filesystem::path source_path) {
     return doc;
 }
 
+void merge_external_document(Document& doc, const Document& external) {
+    doc.assets.insert(doc.assets.end(), external.assets.begin(), external.assets.end());
+    doc.texture_sets.insert(doc.texture_sets.end(), external.texture_sets.begin(), external.texture_sets.end());
+    doc.geometries.insert(doc.geometries.end(), external.geometries.begin(), external.geometries.end());
+    doc.primitives.insert(doc.primitives.end(), external.primitives.begin(), external.primitives.end());
+    if (external.pool.present && !doc.pool.present) doc.pool = external.pool;
+    else if (external.pool.present && doc.pool.present) { /* leave duplicate to be caught later */ }
+    doc.buffers.insert(doc.buffers.end(), external.buffers.begin(), external.buffers.end());
+    doc.views.insert(doc.views.end(), external.views.begin(), external.views.end());
+    doc.skeletons.insert(doc.skeletons.end(), external.skeletons.begin(), external.skeletons.end());
+    doc.skins.insert(doc.skins.end(), external.skins.begin(), external.skins.end());
+    doc.materials.insert(doc.materials.end(), external.materials.begin(), external.materials.end());
+    doc.cameras.insert(doc.cameras.end(), external.cameras.begin(), external.cameras.end());
+    doc.lights.insert(doc.lights.end(), external.lights.begin(), external.lights.end());
+    doc.animations.insert(doc.animations.end(), external.animations.begin(), external.animations.end());
+    doc.bodies.insert(doc.bodies.end(), external.bodies.begin(), external.bodies.end());
+    doc.nodes.insert(doc.nodes.end(), external.nodes.begin(), external.nodes.end());
+}
+
+void check_ktx2_assets(Document& doc) {
+    if (!doc.valid()) return;
+    for (const auto& asset : doc.assets) {
+        if (asset.file.empty()) continue;
+        if (asset.file.size() < 5 || asset.file.compare(asset.file.size() - 5, 5, ".ktx2") != 0) continue;
+        std::string reason;
+        if (!safe_relative_path(asset.file, reason)) continue;
+        const auto ktx_path = doc.source_path.parent_path() / asset.file;
+        std::ifstream ktx(ktx_path, std::ios::binary);
+        if (!ktx) continue;
+        std::vector<unsigned char> header(76);
+        ktx.read(reinterpret_cast<char*>(header.data()), 76);
+        if (ktx.gcount() < 76) {
+            report(doc, asset.line, "KTX2 file '" + ktx_path.string() + "' is truncated");
+            continue;
+        }
+        static const unsigned char magic[12] = {0xAB,'K','T','X',' ','2','0','\0',0x0D,0x0A,0x1A,0x0A};
+        if (std::memcmp(header.data(), magic, 12) != 0) {
+            report(doc, asset.line, "KTX2 file '" + ktx_path.string() + "' has a bad identifier");
+            continue;
+        }
+        auto u32 = [&](std::size_t off) {
+            return static_cast<uint32_t>(header[off]) |
+                   (static_cast<uint32_t>(header[off+1]) << 8) |
+                   (static_cast<uint32_t>(header[off+2]) << 16) |
+                   (static_cast<uint32_t>(header[off+3]) << 24);
+        };
+        const uint32_t supercompression = u32(44);
+        const uint32_t level_count = u32(40);
+        const uint32_t pixel_width = u32(20);
+        if (supercompression != 0)
+            report(doc, asset.line, "KTX2 file '" + ktx_path.string() + "' uses supercompression (only NONE is allowed)");
+        if (level_count == 0 || pixel_width == 0)
+            report(doc, asset.line, "KTX2 file '" + ktx_path.string() + "' has invalid dimensions or level count");
+    }
+}
+
 Document load(const std::filesystem::path& path) {
     std::error_code size_error;
     const auto file_size = std::filesystem::file_size(path, size_error);
@@ -1186,9 +1260,83 @@ Document load(const std::filesystem::path& path) {
     }
     std::ostringstream content;
     content << file.rdbuf();
-    auto doc = parse(content.str(), path);
-    if (doc.valid() && doc.pool.present) validate_pool_bytes(doc);
-    return doc;
+    std::string xml = content.str();
+    auto first = parse(xml, path);
+
+    // If the document uses external XML sections, inline them before the real parse so
+    // that cross-references resolve in a single pass (FORMAT.md §5).
+    if (!first.external_sections.empty()) {
+        // Validate path policy / existence first using the recorded sections.
+        bool ok = true;
+        std::map<std::string, std::string> section_text;
+        for (const auto& section : first.external_sections) {
+            if (section.name == "pool" || section.name == "license") continue;
+            if (section.src.empty()) continue;
+            std::string reason;
+            if (!safe_relative_path(section.src, reason)) {
+                report(first, section.line, "<" + section.name + "> src '" + section.src +
+                                            "' violates the path policy: " + reason + " (FORMAT.md §5)");
+                ok = false;
+                continue;
+            }
+            if (section.src.size() < 4 || section.src.compare(section.src.size() - 4, 4, ".g3d") != 0) continue;
+            const auto ext_path = path.parent_path() / section.src;
+            std::error_code size_error;
+            const auto ext_size = std::filesystem::file_size(ext_path, size_error);
+            if (size_error || ext_size > kMaxDocumentBytes) {
+                report(first, section.line, "cannot open external section '" + ext_path.string() + "'");
+                ok = false;
+                continue;
+            }
+            std::ifstream ext_file(ext_path, std::ios::binary);
+            if (!ext_file) {
+                report(first, section.line, "cannot open external section '" + ext_path.string() + "'");
+                ok = false;
+                continue;
+            }
+            std::ostringstream ext_content;
+            ext_content << ext_file.rdbuf();
+            std::string text = ext_content.str();
+            const auto decl = text.find("<?xml");
+            if (decl == 0) {
+                const auto end_decl = text.find("?>");
+                if (end_decl != std::string::npos) text.erase(0, end_decl + 2);
+            }
+            // Recursion check: an external section must not itself use src.
+            if (text.find("src=") != std::string::npos) {
+                report(first, section.line, "external section '" + section.src +
+                                            "' must not itself use src (FORMAT.md §5)");
+                ok = false;
+                continue;
+            }
+            section_text[section.src] = text;
+        }
+
+        if (ok) {
+            // Inline each external section into the main XML.
+            for (const auto& section : first.external_sections) {
+                if (section.name == "pool" || section.name == "license") continue;
+                if (section.src.empty()) continue;
+                auto found_text = section_text.find(section.src);
+                if (found_text == section_text.end()) continue;
+                // Replace the section's (self-closing or empty) tag with the file contents.
+                std::string pattern = "<" + section.name + "\\b[^>]*\\bsrc=\"" + section.src + "\"[^>]*/?>";
+                std::regex re(pattern);
+                xml = std::regex_replace(xml, re, found_text->second);
+            }
+            auto doc = parse(xml, path);
+            check_ktx2_assets(doc);
+            if (doc.valid() && doc.pool.present) validate_pool_bytes(doc);
+            return doc;
+        }
+        // Fall through: return the (invalid) first parse.
+        if (first.valid() && first.pool.present) validate_pool_bytes(first);
+        return first;
+    }
+
+    check_ktx2_assets(first);
+    if (first.valid() && first.pool.present) validate_pool_bytes(first);
+    return first;
 }
 
 } // namespace g3d

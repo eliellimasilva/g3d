@@ -154,7 +154,10 @@ means an application-private absolute location the format makes no promise about
 such an asset **must not** appear in a published `.g3da`.
 
 Within a `.g3da`, entry names are exactly the strings the document uses, so an
-extracted tree and its archive address identical files.
+extracted tree and its archive address identical files. The sole exception is the
+canonical pool: a packer rewrites the embedded document's `<pool src>` to `pool.bin`
+and stores the pool under that name (BINARY.md §8); the authoring `.g3d` on disk is not
+modified, and every other `@src` string is preserved verbatim.
 
 ## 6. Coordinates, transforms and units
 
@@ -838,6 +841,18 @@ the document is valid and declares a `<pool>`.
   inside an interleaved stride, and padding between views/buffers to be zero-filled
   (BINARY.md §4).
 
+`src/archive.cpp` implements the `.g3da` layer. `read_archive()` verifies the 64-byte
+header and header CRC32, the entry table and name blob ordering/path gate, alignment,
+non-overlap, per-entry CRC32, all §9.7 limits, zero-filled padding and the optional
+SHA-256 digest before exposing entry bytes. `pack_archive()` writes deterministic
+sorted archives with the §9.4 alignments and optional digest. `load_archive()` parses
+the main XML entry, requires a `<pool src="pool.bin">` entry of kind `bin`, resolves
+relative asset and referenced-file strings against the entry table, rejects ASCII
+streams and `relativePath="false"`, and reuses the §3–§7 pool byte validator. The CLI
+`g3d-tool pack` reads the authoring document and its relative references, canonicalizes
+`<pool/@src>` to `pool.bin` in the embedded copy, and writes only a `.g3da` that passes
+`load_archive()`; it does not overwrite the authoring document.
+
 It does **not** yet check — and a clean `g3d-tool validate` run therefore proves none
 of this:
 
@@ -847,14 +862,17 @@ of this:
   read from pool bytes;
 - **animation stream semantics**: `input`/`output` times, monotonicity and per-property
   component counts beyond the XML-level count equality;
-- **`.g3da`**: nothing. There is no archive reader or archive writer in this repository;
-  the pool writer/packer emits the `.bin` pool only, not the `.g3da` envelope;
+- **KTX2 payloads inside `.g3da`**: the archive reader verifies container integrity,
+  entry kinds, lengths, CRC32 and optional digest, but does not parse KTX2 headers or
+  compressed texture bytes; external section entries are checked for existence but are
+  not loaded recursively;
 - **§3 extension round-trip**: unknown extension elements and attributes with a valid
   optional prefix are ignored, not preserved for re-emit; required extensions are always
   rejected because none are implemented here;
-- **§5 external sections**: `@src` paths are policy-checked but not loaded or resolved,
-  and the "inline or external, never both" rule and non-recursion are not yet enforced;
-  `relativePath="false"` assets are exempt from the archive path policy by design;
+- **§5 external sections**: `@src` paths are policy-checked and the referenced XML sections
+  are loaded and inlined by `load()` and `load_archive()`; the "inline or external, never
+  both" rule and non-recursion are enforced; `relativePath="false"` assets are exempt from
+  the archive path policy by design;
 - **§7 metadata**: field cardinality, ISO-8601 `createdAt` shape and `license` `src`/text
   exclusivity are not checked;
 - **runtime selection**: whether a `when` condition is satisfiable on a real device, and
@@ -873,9 +891,8 @@ conformance.
    formats, which a validator reads from the KTX2 specification until it is confirmed.
 2. The §17 limit numbers — proposed, awaiting confirmation. They are enforced as written,
    so confirming them is a one-line change per ceiling and not a redesign.
-3. `scheme/model.g3d.sch` — empty. Either it becomes a structure-only Relax NG schema
-   beside the semantic C++ validator, or it is removed and the repository admits there
-   is no declarative schema for v1.0. Both are defensible; an empty file is not.
+3. The obsolete `scheme/model.g3d.sch` was removed; G3D v1.0 has no declarative schema,
+   and `docs/FORMAT.md` plus `docs/BINARY.md` remain the normative source.
 4. Basis Universal and supercompression (§8.3) stay prohibited until a target device
    population makes transcoding cheaper than variant shipping — that is a measurement,
    not a decision anyone in this repository has made.
